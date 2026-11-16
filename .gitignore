@@ -1,0 +1,7 @@
+data/
+__pycache__/
+engine/__pycache__/
+*.pyc
+qa/
+.DS_Store
+Thumbs.db
