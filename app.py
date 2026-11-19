@@ -26,13 +26,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from engine.ai_job import AIJob, AIJobBusy
 from engine.db import connect, init_db, local_stamp, row_to_dict
+from engine.folder_places import apply_to_folder, set_rule, subfolder_overview
 from engine.groups import update_content_groups
 from engine.keywords import normalize_tag
 from engine.metadata import IMAGE_EXTENSIONS
 from engine.places import create_place, migrate_auto_place_names
 from engine.scanner import ScanBusy, Scanner
+from engine.settings import load_settings, save_settings
 from engine.tags import attach_tag, upsert_tag
+from engine.vision_model import check_service, model_available
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -52,6 +56,7 @@ class AppContext:
         self.data_dir = data_dir.resolve()
         self.thumbs_dir = self.data_dir / "thumbs"
         self.db_path = self.data_dir / "photos.db"
+        self.settings_path = self.data_dir / "settings.json"
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         init_db(self.db_path)
         conn = connect(self.db_path)
@@ -60,6 +65,7 @@ class AppContext:
         finally:
             conn.close()
         self.scanner = Scanner(self.db_path, self.data_dir, self.thumbs_dir)
+        self.ai_job = AIJob(self.db_path, self.settings_path)
 
     def conn(self):
         return connect(self.db_path)
@@ -292,7 +298,7 @@ def _tags_for_photos(conn, photo_ids: list[int]) -> dict[int, list[dict[str, Any
         f"""SELECT pt.photo_id, t.name, t.color, pt.source, pt.confidence
             FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id
             WHERE pt.photo_id IN ({placeholders})
-            ORDER BY CASE pt.source WHEN 'manual' THEN 0 WHEN 'folder' THEN 1 WHEN 'filename' THEN 2 ELSE 3 END, t.name""",
+            ORDER BY CASE pt.source WHEN 'manual' THEN 0 WHEN 'folder' THEN 1 WHEN 'filename' THEN 2 WHEN 'ai' THEN 3 ELSE 4 END, t.name""",
         photo_ids,
     ).fetchall()
     result: dict[int, list[dict[str, Any]]] = {}
@@ -364,6 +370,7 @@ def get_photo_detail(conn, photo_id: int) -> dict[str, Any]:
         place_row = conn.execute("SELECT * FROM places WHERE id = ?", (row["place_id"],)).fetchone()
         if place_row:
             place = dict(place_row)
+            place["source"] = row["place_source"] if "place_source" in row.keys() else None
     item = photo_item(row, _tags_for_photos(conn, [photo_id]).get(photo_id, []))
     group = item.get("group")
     if group:
@@ -388,12 +395,16 @@ def get_photo_detail(conn, photo_id: int) -> dict[str, Any]:
         } for member in members]
         group["count"] = len(members)
         item["group"] = group
+    ai_info = row_to_dict(row).get("ai_json") or {}
+    if not isinstance(ai_info, dict):
+        ai_info = {}
     item.update({
         "path": row["path"],
         "missing": bool(row["missing"]),
         "note": row["note"] or "",
         "exif": row_to_dict(row).get("exif_json") or {},
         "visual": row_to_dict(row).get("visual_json") or {},
+        "ai": ai_info,
         "place": place,
         "tags": item["tags"],
         "folder": {"id": row["folder_id"], "name": folder["name"] if folder else "", "path": folder["path"] if folder else ""},
@@ -543,16 +554,30 @@ def get_state(ctx: AppContext, conn) -> dict[str, Any]:
         tag_map.setdefault(int(row["folder_id"]), []).append({
             "id": int(row["id"]), "name": row["name"], "color": row["color"],
         })
+    folder_place_counts = {
+        int(row["folder_id"]): int(row["c"])
+        for row in conn.execute(
+            "SELECT folder_id, COUNT(*) AS c FROM folder_places GROUP BY folder_id"
+        ).fetchall()
+    }
     folders = []
     for row in conn.execute("SELECT * FROM folders ORDER BY added_at").fetchall():
         folders.append({
             "id": int(row["id"]), "path": row["path"], "name": row["name"],
             "photo_count": int(row["photo_count"] or 0), "last_scan_at": row["last_scan_at"],
             "tags": tag_map.get(int(row["id"]), []),
+            "place_count": folder_place_counts.get(int(row["id"]), 0),
         })
     pictures = Path(os.path.expanduser("~")) / "Pictures"
+    ai_settings = load_settings(ctx.settings_path)["ai"]
+    ai_status = check_service(str(ai_settings.get("host") or ""), timeout=1.5)
+    ai_status["model"] = str(ai_settings.get("model") or "")
+    ai_status["model_ready"] = (
+        ai_status["online"] and model_available(ai_settings.get("host", ""), ai_settings.get("model", ""), timeout=1.5)
+    ) if ai_status["online"] else False
     return {
         "app": {"name": "光屿", "en": "Photo Harbor", "version": VERSION},
+        "ai": ai_status,
         "folders": folders,
         "stats": basic_stats(conn),
         "scan": ctx.scanner.snapshot(),
@@ -693,6 +718,39 @@ def update_folder_tags(ctx: AppContext, folder_id: int, add_tags: list[str],
         conn.close()
 
 
+def _set_folder_place_handler(ctx: AppContext, folder_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    """给某个子文件夹设置/清除地点规则，并立即重算该文件夹内的照片地点。"""
+    conn = ctx.conn()
+    try:
+        folder = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
+        if not folder:
+            raise ApiError("文件夹不存在", 404)
+        rel_dir = str(data.get("rel_dir") or "")
+        raw_place = data.get("place_id", "__missing__")
+        if raw_place == "__missing__":
+            raise ApiError("缺少 place_id")
+        place_id = None if raw_place in (None, "", "none", "null") else int(raw_place)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            set_rule(conn, folder_id, rel_dir, place_id)
+            changed = apply_to_folder(conn, folder_id)
+            conn.commit()
+        except ValueError as exc:
+            conn.rollback()
+            raise ApiError(str(exc))
+        except Exception:
+            conn.rollback()
+            raise
+        return {
+            "folder_id": folder_id,
+            "rel_dir": rel_dir.replace("\\", "/").strip("/"),
+            "place_id": place_id,
+            "updated": changed,
+        }
+    finally:
+        conn.close()
+
+
 def remove_folder(ctx: AppContext, folder_id: int) -> None:
     conn = ctx.conn()
     try:
@@ -732,6 +790,10 @@ def export_rows(conn, params: dict[str, Any]) -> list[dict[str, Any]]:
     tag_map = _tags_for_photos(conn, [int(r["id"]) for r in rows])
     result = []
     for row in rows:
+        try:
+            ai_desc = str((json.loads(row["ai_json"] or "{}") or {}).get("description") or "")
+        except (TypeError, ValueError):
+            ai_desc = ""
         result.append({
             "id": int(row["id"]),
             "filename": row["filename"],
@@ -744,6 +806,10 @@ def export_rows(conn, params: dict[str, Any]) -> list[dict[str, Any]]:
             "manual_tags": "；".join(
                 t["name"] for t in tag_map.get(int(row["id"]), []) if t["source"] == "manual"
             ),
+            "ai_tags": "；".join(
+                t["name"] for t in tag_map.get(int(row["id"]), []) if t["source"] == "ai"
+            ),
+            "ai_description": ai_desc,
             "camera": row["camera_model"] or row["camera_make"] or "",
             "lens": row["lens"] or "",
             "width": row["width"],
@@ -935,6 +1001,32 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scan":
                 self._send_json(self.ctx.scanner.snapshot())
                 return
+            if path == "/api/ai/job":
+                self._send_json(self.ctx.ai_job.snapshot())
+                return
+            match = re.fullmatch(r"/api/folders/(\d+)/places", path)
+            if match:
+                conn = self.ctx.conn()
+                try:
+                    self._send_json({
+                        "folder_id": int(match.group(1)),
+                        "items": subfolder_overview(conn, int(match.group(1))),
+                    })
+                finally:
+                    conn.close()
+                return
+            match = re.fullmatch(r"/api/folders/(\d+)/photo-ids", path)
+            if match:
+                conn = self.ctx.conn()
+                try:
+                    ids = [int(r["id"]) for r in conn.execute(
+                        "SELECT id FROM photos WHERE folder_id = ? AND missing = 0 ORDER BY id",
+                        (int(match.group(1)),),
+                    ).fetchall()]
+                finally:
+                    conn.close()
+                self._send_json({"ids": ids})
+                return
             if path == "/api/photos":
                 self._get_photos()
                 return
@@ -1009,7 +1101,8 @@ class Handler(BaseHTTPRequestHandler):
         output.write("\ufeff")
         fields = [
             "filename", "path", "rel_path", "taken_at", "taken_source", "place", "tags",
-            "manual_tags", "camera", "lens", "width", "height", "size", "favorite",
+            "manual_tags", "ai_tags", "ai_description",
+            "camera", "lens", "width", "height", "size", "favorite",
             "rating", "note", "gps_lat", "gps_lon", "group_id", "group_count",
         ]
         writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
@@ -1039,6 +1132,55 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(update_folder_tags(
                     self.ctx, int(match.group(1)), add_tags, remove_tags
                 ))
+                return
+            match = re.fullmatch(r"/api/folders/(\d+)/places", path)
+            if match:
+                self._set_folder_place(int(match.group(1)))
+                return
+            if path == "/api/ai/recognize":
+                data = self._body()
+                ids = data.get("ids") or []
+                if not isinstance(ids, list) or not ids:
+                    raise ApiError("请选择需要识别的照片")
+                try:
+                    ids = list(dict.fromkeys(int(v) for v in ids))
+                except (TypeError, ValueError):
+                    raise ApiError("照片 id 无效")
+                if len(ids) > 2000:
+                    raise ApiError("一次最多识别 2000 张")
+                conn = self.ctx.conn()
+                try:
+                    placeholders = ",".join("?" for _ in ids)
+                    valid = [int(r["id"]) for r in conn.execute(
+                        f"SELECT id FROM photos WHERE id IN ({placeholders})", ids
+                    ).fetchall()]
+                finally:
+                    conn.close()
+                if not valid:
+                    raise ApiError("照片不存在", 404)
+                try:
+                    status = self.ctx.ai_job.start(valid)
+                except AIJobBusy as exc:
+                    raise ApiError(str(exc), 409)
+                except ValueError as exc:
+                    raise ApiError(str(exc))
+                self._send_json(status, 202)
+                return
+            if path == "/api/ai/cancel":
+                self._send_json(self.ctx.ai_job.cancel())
+                return
+            if path == "/api/ai/settings":
+                data = self._body()
+                allowed = {"host", "model", "timeout", "max_tags", "max_side", "provider"}
+                patch = {key: data[key] for key in allowed if key in data}
+                if "timeout" in patch:
+                    patch["timeout"] = max(10, min(600, int(patch["timeout"] or 180)))
+                if "max_tags" in patch:
+                    patch["max_tags"] = max(1, min(10, int(patch["max_tags"] or 5)))
+                if "max_side" in patch:
+                    patch["max_side"] = max(256, min(1536, int(patch["max_side"] or 768)))
+                saved = save_settings(self.ctx.settings_path, {"ai": patch})
+                self._send_json(saved["ai"])
                 return
             if path == "/api/scan":
                 data = self._body()
@@ -1103,6 +1245,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             traceback.print_exc()
             self._error(f"服务器错误：{exc}", 500)
+
+    def _set_folder_place(self, folder_id: int) -> None:
+        data = self._body()
+        self._send_json(_set_folder_place_handler(self.ctx, folder_id, data))
 
     def _pick_folder(self) -> str:
         code = r"""

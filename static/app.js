@@ -8,7 +8,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-const TAG_SOURCE_LABEL = { manual: '手动', folder: '文件夹', filename: '文件名', visual: '画面' };
+const TAG_SOURCE_LABEL = { manual: '手动', folder: '文件夹', filename: '文件名', visual: '画面', ai: 'AI 识别' };
 const TAKEN_SOURCE_LABEL = { exif: 'EXIF', filename: '文件名', folder: '文件夹日期', file: '文件时间', manual: '手动修改' };
 const PHASE_LABEL = { starting: '准备扫描', discovering: '查找照片', scanning: '读取照片', grouping: '整理同组', finalizing: '整理索引' };
 
@@ -37,6 +37,7 @@ const state = {
   size: localStorage.getItem('guangyu-size') || 'm',
   requestId: 0,
   scanTimer: null,
+  aiTimer: null,
   scanWasRunning: false,
   pendingPhoto: null,
   noteTimer: null,
@@ -51,7 +52,7 @@ function cacheEls() {
     'addFolderBtn', 'addFolderMini', 'helpBtn', 'scanPill', 'scanPillText',
     'folderList', 'quickFilters', 'quickAll', 'quickUntagged', 'quickFav', 'quickNoPlace',
     'timeline', 'placesList', 'tagsList', 'manageTagsLink', 'managePlacesLink',
-    'exportBtn', 'tagManagerBtn', 'placeManagerBtn',
+    'exportBtn', 'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn',
     'viewTitle', 'viewSubtitle', 'heroStats', 'activeFilters', 'sortSelect',
     'sizeToggle', 'gallery', 'skeletonGallery', 'emptyState', 'loadMoreWrap',
     'loadMoreBtn', 'scrollSentinel', 'footStats', 'selectionBar', 'selectionCount',
@@ -629,8 +630,11 @@ function renderFolders() {
       ${icon('folder')}
       <span class="folder-name">${escapeHtml(folder.name)}</span>
       ${folder.tags?.length ? `<span class="folder-tag-count" title="文件夹关键词：${escapeHtml(folder.tags.map((tag) => tag.name).join('、'))}">${icon('tag')}${folder.tags.length}</span>` : ''}
+      ${folder.place_count ? `<span class="folder-place-count" title="已设置 ${folder.place_count} 个子文件夹地点">${icon('pin')}${folder.place_count}</span>` : ''}
       <span class="folder-count">${Number(folder.photo_count) || 0}</span>
       <span class="folder-actions">
+        <button class="folder-action" data-folder-action="ai" title="AI 识别整个文件夹">${icon('sparkles')}</button>
+        <button class="folder-action" data-folder-action="places" title="子文件夹地点">${icon('pin')}</button>
         <button class="folder-action" data-folder-action="tags" title="文件夹关键词">${icon('tag')}</button>
         <button class="folder-action" data-folder-action="rescan" title="重新扫描">${icon('refresh')}</button>
         <button class="folder-action danger" data-folder-action="remove" title="移除文件夹">${icon('trash')}</button>
@@ -965,11 +969,11 @@ function renderDetail(detail) {
   const sourceLabel = TAKEN_SOURCE_LABEL[detail.taken_source] || detail.taken_source || '未知';
 
   const tagHtml = tags.map((tag) => {
-    const sourceText = tag.source === 'visual' && tag.confidence
-      ? `画面 ${Math.round(tag.confidence * 100)}%`
+    const sourceText = (tag.source === 'visual' || tag.source === 'ai') && tag.confidence
+      ? `${TAG_SOURCE_LABEL[tag.source] || '自动'} ${Math.round(tag.confidence * 100)}%`
       : (TAG_SOURCE_LABEL[tag.source] || '自动');
     return `
-    <span class="detail-tag ${tag.source === 'manual' ? 'manual' : 'auto'}" title="${escapeHtml(tag.source === 'visual' && tag.confidence ? `自动画面标签 · 置信度 ${Math.round(tag.confidence * 100)}%` : TAG_SOURCE_LABEL[tag.source] || '自动标签')}">
+    <span class="detail-tag ${tag.source === 'manual' ? 'manual' : 'auto'}" title="${escapeHtml((tag.source === 'visual' || tag.source === 'ai') && tag.confidence ? `${TAG_SOURCE_LABEL[tag.source]} · 置信度 ${Math.round(tag.confidence * 100)}%` : TAG_SOURCE_LABEL[tag.source] || '自动标签')}">
       ${escapeHtml(tag.name)}<span class="tag-src">${escapeHtml(sourceText)}</span>
       <button data-remove-tag="${escapeHtml(tag.name)}" aria-label="移除标签">${icon('close')}</button>
     </span>`;
@@ -1024,6 +1028,7 @@ function renderDetail(detail) {
     <p class="detail-path">${escapeHtml(detail.rel_path || '')}</p>
     <div class="detail-actions">
       <button class="fav-toggle ${detail.favorite ? 'active' : ''}" data-action="favorite" aria-label="收藏">${icon('heart')}</button>
+      <button class="btn btn-ghost btn-sm" data-action="ai">${icon('sparkles')} AI 识别</button>
       <button class="btn btn-ghost btn-sm" data-action="open">${icon('external')} 打开</button>
       <button class="btn btn-ghost btn-sm" data-action="reveal">${icon('folder')} 定位</button>
       <div class="rating" aria-label="评分">
@@ -1045,7 +1050,7 @@ function renderDetail(detail) {
     ${groupHtml}
 
     <section class="detail-section">
-      <div class="detail-label"><span>地点</span><span class="label-hint">${place && (place.kind === 'auto' || place.kind === 'gazetteer') ? 'GPS 自动聚类' : place ? '手动归属' : '未设置'}</span></div>
+      <div class="detail-label"><span>地点</span><span class="label-hint">${place ? (place.source === 'folder' ? '来自子文件夹地点' : place.source === 'manual' ? '手动归属' : place.source === 'auto' ? 'GPS 自动聚类' : (place.kind === 'auto' || place.kind === 'gazetteer' ? 'GPS 自动聚类' : '手动归属')) : '未设置'}</span></div>
       <select class="place-select" id="detailPlaceSelect">
         <option value="">未设置地点</option>
         ${placeOptionHtml}
@@ -1077,6 +1082,13 @@ function renderDetail(detail) {
       <div class="visual-bars">${visualRows}</div>
       <p class="visual-note">${visual.tags?.length ? `自动识别：${visual.tags.map((tag) => escapeHtml(tag.name)).join('、')}。以虚线标签形式加入上方关键词，可随时删除。` : '未识别出明显场景，可手动补充关键词。'}</p>
     </section>
+
+    ${detail.ai && (detail.ai.description || detail.ai.tags?.length) ? `
+    <section class="detail-section">
+      <div class="detail-label"><span>AI 识别</span><span class="label-hint">本地视觉模型 · ${escapeHtml(detail.ai.model || '')}</span></div>
+      ${detail.ai.description ? `<p class="ai-description">${escapeHtml(detail.ai.description)}</p>` : ''}
+      <p class="visual-note">${detail.ai.tags?.length ? `识别标签：${detail.ai.tags.map((tag) => escapeHtml(tag.name)).join('、')}。已作为「AI 识别」来源加入上方关键词，可随时删除。` : '本次未识别出可用标签。'}</p>
+    </section>` : ''}
 
     <section class="detail-section">
       <div class="detail-label"><span>文件位置</span></div>
@@ -1349,7 +1361,8 @@ function openBatchRatingModal() {
 }
 
 function handleBatchAction(action) {
-  if (action === 'tags') openBatchTagModal();
+  if (action === 'ai') openAIRecognizeModal();
+  else if (action === 'tags') openBatchTagModal();
   else if (action === 'place') openBatchPlaceModal();
   else if (action === 'favorite') batchFavorite();
   else if (action === 'rating') openBatchRatingModal();
@@ -1615,6 +1628,242 @@ async function removeFolder(folder) {
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+/* ------------------------------ AI 识别 ------------------------------ */
+
+function openAISettingsModal() {
+  const ai = state.meta?.ai || {};
+  showModal({
+    title: 'AI 识别设置',
+    subtitle: '本地视觉模型 · 照片只在本机处理，不会上传',
+    body: `
+      <p class="modal-note-text">光屿通过本机 <b>Ollama</b> 调用视觉模型识别画面内容。请先安装 Ollama 并下载模型（例如 <code>ollama pull qwen3-vl:4b-instruct</code>），识别完全是手动触发。</p>
+      <label class="modal-label">服务状态</label>
+      <div class="ai-status ${ai.online ? (ai.model_ready ? 'ready' : 'warn') : 'off'}" id="aiStatusBox">
+        ${ai.online
+          ? (ai.model_ready ? `${icon('check')} 已连接 Ollama，模型「${escapeHtml(ai.model)}」就绪`
+            : `${icon('info')} 已连接 Ollama，但模型「${escapeHtml(ai.model)}」尚未下载`)
+          : `${icon('info')} 未连接 Ollama${ai.error ? `：${escapeHtml(ai.error)}` : ''}`}
+      </div>
+      <label class="modal-label">Ollama 地址</label>
+      <input class="modal-input" id="aiHost" value="${escapeHtml(ai.host || 'http://127.0.0.1:11434')}" placeholder="http://127.0.0.1:11434">
+      <label class="modal-label">模型名称</label>
+      <input class="modal-input" id="aiModel" value="${escapeHtml(ai.model || 'qwen3-vl:4b-instruct')}" placeholder="qwen3-vl:4b-instruct">
+      <label class="modal-label">每张最多标签数（1–10）</label>
+      <input class="modal-input" id="aiMaxTags" type="number" min="1" max="10" value="${ai.max_tags || 5}">
+      <label class="modal-label">单张超时秒数（10–600）</label>
+      <input class="modal-input" id="aiTimeout" type="number" min="10" max="600" value="${ai.timeout || 180}">
+      <div class="form-error" id="aiSettingsError" hidden></div>`,
+    footer: `
+      <button class="btn btn-ghost" id="aiTestBtn">测试连接</button>
+      <button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="aiSaveBtn">保存设置</button>`,
+    onMount: (modal) => {
+      const error = $('#aiSettingsError', modal);
+      const fail = (err) => { error.hidden = false; error.textContent = err.message || String(err); };
+      const collect = () => ({
+        host: $('#aiHost', modal).value.trim() || 'http://127.0.0.1:11434',
+        model: $('#aiModel', modal).value.trim() || 'qwen3-vl:4b-instruct',
+        max_tags: Number($('#aiMaxTags', modal).value) || 5,
+        timeout: Number($('#aiTimeout', modal).value) || 180,
+      });
+      $('#aiTestBtn', modal).addEventListener('click', async () => {
+        error.hidden = true;
+        const box = $('#aiStatusBox', modal);
+        try {
+          const saved = await api('/api/ai/settings', { method: 'POST', body: collect() });
+          await loadState();
+          const fresh = state.meta?.ai || {};
+          box.className = `ai-status ${fresh.online ? (fresh.model_ready ? 'ready' : 'warn') : 'off'}`;
+          box.textContent = fresh.online
+            ? (fresh.model_ready ? `✓ 已连接，模型「${fresh.model}」就绪` : `! 已连接，但模型「${fresh.model}」未下载`)
+            : `! 未连接${fresh.error ? `：${fresh.error}` : ''}`;
+        } catch (err) { fail(err); }
+      });
+      $('#aiSaveBtn', modal).addEventListener('click', async () => {
+        error.hidden = true;
+        try {
+          await api('/api/ai/settings', { method: 'POST', body: collect() });
+          await loadState();
+          toast('AI 设置已保存', 'success');
+          closeModal();
+        } catch (err) { fail(err); }
+      });
+    },
+  });
+}
+
+async function startAIRecognition(ids, scopeLabel) {
+  const ai = state.meta?.ai || {};
+  if (!ai.online) {
+    toast('未连接 Ollama，请先在「AI 识别设置」里确认服务', 'error');
+    openAISettingsModal();
+    return;
+  }
+  if (!ai.model_ready) {
+    if (!await confirmDialog('模型未就绪', `模型「${ai.model || ''}」似乎还没下载。请先运行 ollama pull ${ai.model || 'qwen3-vl:4b-instruct'}。仍要继续尝试吗？`, '继续')) return;
+  }
+  try {
+    const job = await api('/api/ai/recognize', { method: 'POST', body: { ids } });
+    openAIProgressModal(job, scopeLabel);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+async function openAIRecognizeModal(folderId = null, explicitIds = null) {
+  let ids;
+  let label;
+  if (folderId != null) {
+    const folder = (state.meta?.folders || []).find((f) => String(f.id) === String(folderId));
+    label = folder ? folder.name : '文件夹';
+    try {
+      const res = await api(`/api/folders/${folderId}/photo-ids`);
+      ids = res.ids || [];
+    } catch (err) { toast(err.message, 'error'); return; }
+  } else if (explicitIds) {
+    ids = [...explicitIds];
+    label = `${ids.length} 张照片`;
+  } else {
+    ids = [...state.selection];
+    label = `${ids.length} 张已选照片`;
+  }
+  if (!ids.length) { toast('没有需要识别的照片', 'error'); return; }
+  const ai = state.meta?.ai || {};
+  showModal({
+    title: 'AI 识别画面内容',
+    subtitle: `范围：${label} · 共 ${ids.length} 张`,
+    body: `
+      <p class="modal-note-text">将用本机视觉模型 <b>${escapeHtml(ai.model || '')}</b> 逐张识别画面，生成带「AI 识别」来源的关键词。${icon('shield')} 照片不会离开这台电脑。</p>
+      <div class="modal-note">${icon('info')}<span>识别是<b>手动</b>的：不会在扫描时自动运行。已有的手动关键词不会被覆盖；AI 关键词可随时删除。识别较慢，请耐心等待进度完成。</span></div>`,
+    footer: `
+      <button class="btn btn-ghost" data-modal-close>取消</button>
+      <button class="btn btn-primary" id="aiStartBtn">${icon('sparkles')} 开始识别</button>`,
+    onMount: (modal) => {
+      $('#aiStartBtn', modal).addEventListener('click', () => {
+        closeModal();
+        startAIRecognition(ids, label);
+      });
+    },
+  });
+}
+
+function openAIProgressModal(job, label) {
+  showModal({
+    title: 'AI 识别进行中',
+    subtitle: label,
+    body: `<div id="aiProgress">${aiProgressHtml(job)}</div>`,
+    footer: `<button class="btn btn-ghost" data-modal-close>后台运行</button>
+             <button class="btn btn-danger" id="aiCancelBtn">停止识别</button>`,
+    onMount: (modal) => {
+      $('#aiCancelBtn', modal).addEventListener('click', async () => {
+        try { await api('/api/ai/cancel', { method: 'POST' }); } catch (err) { toast(err.message, 'error'); }
+      });
+    },
+  });
+  if (state.aiTimer) clearInterval(state.aiTimer);
+  state.aiTimer = setInterval(async () => {
+    try {
+      const status = await api('/api/ai/job');
+      const box = $('#aiProgress');
+      if (!box) { clearInterval(state.aiTimer); state.aiTimer = null; return; }
+      box.innerHTML = aiProgressHtml(status);
+      if (!status.running) {
+        clearInterval(state.aiTimer); state.aiTimer = null;
+        if (status.phase === 'done') toast(status.message, 'success');
+        else if (status.phase === 'cancelled') toast('识别已停止');
+        else if (status.failed) toast(status.message, 'error');
+        await refreshAll();
+      }
+    } catch (err) {
+      clearInterval(state.aiTimer); state.aiTimer = null;
+    }
+  }, 1000);
+}
+
+function aiProgressHtml(status) {
+  const total = Number(status.total) || 0;
+  const processed = Number(status.processed) || 0;
+  const percent = total ? Math.min(100, Math.round((processed / total) * 100)) : (status.running ? 3 : 100);
+  const phase = status.running ? '识别中' : status.phase === 'done' ? '完成' : status.phase === 'cancelled' ? '已停止' : status.phase === 'error' ? '出错' : '准备中';
+  const errors = status.error_samples || [];
+  return `
+    <div class="progress-box">
+      <div class="progress-head"><b>${percent}%</b><span>${phase} · ${processed}/${total}</span></div>
+      <div class="progress-track"><div class="progress-fill" style="width:${percent}%"></div></div>
+      <div class="progress-current">${escapeHtml(status.current ? `正在识别：${status.current}` : status.message || '准备中…')}</div>
+      <div class="progress-grid">
+        <div class="progress-stat"><b>${Number(status.recognized) || 0}</b><span>已识别</span></div>
+        <div class="progress-stat"><b>${Number(status.updated) || 0}</b><span>更新标签</span></div>
+        <div class="progress-stat"><b>${Number(status.failed) || 0}</b><span>失败</span></div>
+        <div class="progress-stat"><b>${Number(status.elapsed) || 0}s</b><span>用时</span></div>
+      </div>
+      ${errors.length ? `<div class="scan-errors">${errors.map(escapeHtml).join('<br>')}</div>` : ''}
+    </div>`;
+}
+
+/* ------------------------------ 子文件夹地点 ------------------------------ */
+
+async function openFolderPlaceModal(folder) {
+  let data;
+  try {
+    data = await api(`/api/folders/${folder.id}/places`);
+  } catch (err) { toast(err.message, 'error'); return; }
+  const places = state.facets?.places || [];
+  const rows = data.items.map((item) => {
+    const options = places.map((p) => `<option value="${p.id}" ${p.id === item.place_id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
+    const indent = Math.min(item.depth || 0, 6) * 14;
+    return `
+      <div class="folder-place-row" style="padding-left:${indent}px">
+        <span class="fpr-name" title="${escapeHtml(item.rel_dir)}">${icon('folder')} ${escapeHtml(item.path)}</span>
+        <span class="fpr-count">${item.photo_count} 张</span>
+        <select class="place-select fpr-select" data-fpr-dir="${escapeHtml(item.rel_dir)}">
+          <option value="">未设置（用 GPS / 手动）</option>
+          ${options}
+          <option value="__new__">+ 新建地点…</option>
+        </select>
+      </div>`;
+  }).join('');
+  showModal({
+    title: '子文件夹地点',
+    subtitle: `「${folder.name}」· 逐个给子文件夹设地点，递归应用到下级目录`,
+    wide: true,
+    body: `
+      <div class="folder-place-list" id="folderPlaceList">${rows || '<div class="timeline-empty">这个文件夹里还没有照片，扫描后再来设置地点</div>'}</div>
+      <div class="modal-note">${icon('info')}<span>设置的地点会应用到此目录及所有下级目录的照片；<b>已经手动设过地点的照片不会被覆盖</b>，没设地点时用 GPS 自动聚类。新扫描进来的照片会自动继承。</span></div>`,
+    footer: '<button class="btn btn-primary" data-modal-close>完成</button>',
+    onMount: (modal) => {
+      let pending = null;
+      modal.querySelectorAll('[data-fpr-dir]').forEach((select) => {
+        select.addEventListener('change', async () => {
+          const relDir = select.dataset.fprDir;
+          const value = select.value;
+          if (value === '__new__') {
+            pending = relDir;
+            openNewPlaceModal([], {
+              onCreated: async (place) => {
+                if (pending) await assignFolderPlace(folder, pending, place.id);
+                pending = null;
+              },
+            });
+            return;
+          }
+          await assignFolderPlace(folder, relDir, value ? Number(value) : null);
+        });
+      });
+    },
+  });
+}
+
+async function assignFolderPlace(folder, relDir, placeId) {
+  try {
+    const result = await api(`/api/folders/${folder.id}/places`, {
+      method: 'POST', body: { rel_dir: relDir, place_id: placeId },
+    });
+    toast(`地点已应用${result.updated ? `到 ${result.updated} 张照片` : ''}`, 'success');
+    await Promise.all([loadState(), loadFacets(), loadPhotos(true, { keepScroll: true })]);
+    if (state.current) await reloadDetail(state.current.id);
+    await openFolderPlaceModal(folder);
+  } catch (err) { toast(err.message, 'error'); }
 }
 
 /* ------------------------------ 文件夹关键词 ------------------------------ */
@@ -1969,7 +2218,7 @@ function openPlaceEdit(place) {
   });
 }
 
-function openNewPlaceModal(assignIds = []) {
+function openNewPlaceModal(assignIds = [], options = {}) {
   const points = state.photos.filter((item) => assignIds.includes(item.id) && item.gps);
   const lat = points.length ? points.reduce((sum, item) => sum + item.gps[0], 0) / points.length : '';
   const lon = points.length ? points.reduce((sum, item) => sum + item.gps[1], 0) / points.length : '';
@@ -2005,12 +2254,13 @@ function openNewPlaceModal(assignIds = []) {
         }
         if (assignIds.length) body.assign_ids = assignIds;
         try {
-          await api('/api/places', { method: 'POST', body });
+          const created = await api('/api/places', { method: 'POST', body });
           await loadFacets();
           await loadPhotos(true, { keepScroll: true });
           if (assignIds.length > 1) clearSelection();
           toast('地点已创建', 'success');
           closeModal();
+          if (typeof options.onCreated === 'function') options.onCreated(created);
           if (state.current && assignIds.includes(state.current.id)) await reloadDetail(state.current.id);
         } catch (error) {
           const box = $('#newPlaceError', modal);
@@ -2197,6 +2447,7 @@ function bindEvents() {
   els.managePlacesLink.addEventListener('click', openPlaceManager);
   els.tagManagerBtn.addEventListener('click', openTagManager);
   els.placeManagerBtn.addEventListener('click', openPlaceManager);
+  els.aiSettingsBtn.addEventListener('click', openAISettingsModal);
   els.exportBtn.addEventListener('click', exportCurrent);
   els.menuBtn.addEventListener('click', openSidebar);
   els.sidebarScrim.addEventListener('click', closeSidebar);
@@ -2250,6 +2501,8 @@ function bindEvents() {
       const folder = (state.meta?.folders || []).find((item) => String(item.id) === row.dataset.folderId);
       if (!folder) return;
       if (action.dataset.folderAction === 'tags') openFolderTagModal(folder);
+      else if (action.dataset.folderAction === 'places') openFolderPlaceModal(folder);
+      else if (action.dataset.folderAction === 'ai') openAIRecognizeModal(folder.id);
       else if (action.dataset.folderAction === 'rescan') scanFolder(folder.id);
       else removeFolder(folder);
       return;
@@ -2363,6 +2616,7 @@ function handleDetailClick(event) {
   }
   const action = target.dataset.action;
   if (action === 'favorite') setCurrentFavorite();
+  else if (action === 'ai') openAIRecognizeModal(null, [state.current.id]);
   else if (action === 'open') openPhotoFile('open');
   else if (action === 'reveal') openPhotoFile('reveal');
 }

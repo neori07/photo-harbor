@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS photos (
     dominant_color TEXT,
     visual_json    TEXT,
     exif_json      TEXT,
+    ai_json        TEXT,
     file_hash      TEXT,
     phash          TEXT,
     dhash          TEXT,
@@ -112,6 +113,15 @@ CREATE TABLE IF NOT EXISTS folder_tags (
     created_at  TEXT NOT NULL,
     PRIMARY KEY (folder_id, tag_id)
 );
+
+-- 子文件夹地点规则：(folder_id, rel_dir) -> place_id，rel_dir 用 "/" 分隔，根目录为 ""
+CREATE TABLE IF NOT EXISTS folder_places (
+    folder_id   INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    rel_dir     TEXT NOT NULL DEFAULT '',
+    place_id    INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (folder_id, rel_dir)
+);
 """
 
 
@@ -132,6 +142,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         "ahash": "TEXT",
         "color_sig": "TEXT",
         "content_group_id": "INTEGER",
+        "ai_json": "TEXT",
     }
     for name, decl in additions.items():
         if name not in existing:
@@ -175,7 +186,7 @@ def row_to_dict(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
     data = dict(row)
-    for key in ("visual_json", "exif_json"):
+    for key in ("visual_json", "exif_json", "ai_json"):
         if key in data and isinstance(data[key], str):
             try:
                 data[key] = json.loads(data[key])

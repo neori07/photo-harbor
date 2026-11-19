@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import connect, local_stamp
+from .folder_places import match_place, rules_for_folder
 from .groups import update_content_groups
 from .keywords import extract_filename_tags
 from .metadata import IMAGE_EXTENSIONS, UNSUPPORTED_EXTENSIONS, PhotoError, process_photo
@@ -194,6 +195,7 @@ class Scanner:
         ).fetchall()
         existing = {row["path"]: row for row in existing_rows}
         seen_ids: set[int] = set()
+        place_rules = rules_for_folder(conn, folder_id)
 
         pending: list[Path] = []
         unchanged = 0
@@ -264,7 +266,7 @@ class Scanner:
                         added += 1
                     seen_ids.add(photo_id)
                     self._write_auto_tags(conn, photo_id, folder_id, path.name, rel_path, data)
-                    self._assign_photo_place(conn, photo_id, data)
+                    self._assign_photo_place(conn, photo_id, data, rel_path, place_rules)
                     conn.commit()
                 except PhotoError as exc:
                     errors += 1
@@ -380,11 +382,20 @@ class Scanner:
         attach_tags(conn, photo_id, tags)
 
     def _assign_photo_place(self, conn: sqlite3.Connection, photo_id: int,
-                            data: dict[str, Any]) -> None:
+                            data: dict[str, Any], rel_path: str = "",
+                            place_rules: dict[str, int] | None = None) -> None:
         row = conn.execute(
             "SELECT place_source, place_id FROM photos WHERE id = ?", (photo_id,)
         ).fetchone()
         if row and row["place_source"] == "manual":
+            return  # 手动地点优先级最高，扫描永不覆盖
+        rel_dir = "/".join(str(rel_path or "").replace("\\", "/").split("/")[:-1])
+        folder_place = match_place(place_rules or {}, rel_dir)
+        if folder_place is not None:
+            conn.execute(
+                "UPDATE photos SET place_id = ?, place_source = 'folder', updated_at = ? WHERE id = ?",
+                (folder_place, local_stamp(), photo_id),
+            )
             return
         lat, lon = data.get("gps_lat"), data.get("gps_lon")
         if lat is None or lon is None:
