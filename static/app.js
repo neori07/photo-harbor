@@ -1083,9 +1083,10 @@ function renderDetail(detail) {
       <p class="visual-note">${visual.tags?.length ? `自动识别：${visual.tags.map((tag) => escapeHtml(tag.name)).join('、')}。以虚线标签形式加入上方关键词，可随时删除。` : '未识别出明显场景，可手动补充关键词。'}</p>
     </section>
 
-    ${detail.ai && (detail.ai.description || detail.ai.tags?.length) ? `
+    ${detail.ai && (detail.ai.category || detail.ai.description || detail.ai.tags?.length) ? `
     <section class="detail-section">
       <div class="detail-label"><span>AI 识别</span><span class="label-hint">本地视觉模型 · ${escapeHtml(detail.ai.model || '')}</span></div>
+      ${detail.ai.category ? `<div class="ai-category">主体类别：<strong>${escapeHtml(detail.ai.category)}</strong></div>` : ''}
       ${detail.ai.description ? `<p class="ai-description">${escapeHtml(detail.ai.description)}</p>` : ''}
       <p class="visual-note">${detail.ai.tags?.length ? `识别标签：${detail.ai.tags.map((tag) => escapeHtml(tag.name)).join('、')}。已作为「AI 识别」来源加入上方关键词，可随时删除。` : '本次未识别出可用标签。'}</p>
     </section>` : ''}

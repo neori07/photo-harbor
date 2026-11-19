@@ -770,6 +770,8 @@ body[data-size="l"] .gallery { --card-min: 246px; gap: 25px 18px; }
 .folder-place-row .fpr-name .icon { width: 14px; height: 14px; color: var(--accent); flex: 0 0 auto; }
 .folder-place-row .fpr-count { color: var(--dim); font-size: 10px; white-space: nowrap; }
 .folder-place-row .fpr-select { height: 32px; font-size: 11px; }
+.ai-category { color: var(--text-soft); font-size: 12px; margin: 2px 0 8px; }
+.ai-category strong { color: var(--accent, var(--text)); font-weight: 600; }
 .ai-description { color: var(--text-soft); font-size: 12px; line-height: 1.65; margin: 2px 0 8px; }
 @media (max-width: 720px) {
   .folder-place-row { grid-template-columns: minmax(0, 1fr) auto; }

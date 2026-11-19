@@ -32,7 +32,7 @@ from engine.folder_places import apply_to_folder, set_rule, subfolder_overview
 from engine.groups import update_content_groups
 from engine.keywords import normalize_tag
 from engine.metadata import IMAGE_EXTENSIONS
-from engine.places import create_place, migrate_auto_place_names
+from engine.places import consolidate_nearby_places, create_place, migrate_auto_place_names
 from engine.scanner import ScanBusy, Scanner
 from engine.settings import load_settings, save_settings
 from engine.tags import attach_tag, upsert_tag
@@ -61,6 +61,8 @@ class AppContext:
         init_db(self.db_path)
         conn = connect(self.db_path)
         try:
+            # 5km 内的近邻地点合并、统一聚类半径，再补可读地名
+            consolidate_nearby_places(conn)
             migrate_auto_place_names(conn)
         finally:
             conn.close()
@@ -791,9 +793,11 @@ def export_rows(conn, params: dict[str, Any]) -> list[dict[str, Any]]:
     result = []
     for row in rows:
         try:
-            ai_desc = str((json.loads(row["ai_json"] or "{}") or {}).get("description") or "")
+            ai_data = json.loads(row["ai_json"] or "{}") or {}
         except (TypeError, ValueError):
-            ai_desc = ""
+            ai_data = {}
+        ai_desc = str(ai_data.get("description") or "") if isinstance(ai_data, dict) else ""
+        ai_category = str(ai_data.get("category") or "") if isinstance(ai_data, dict) else ""
         result.append({
             "id": int(row["id"]),
             "filename": row["filename"],
@@ -810,6 +814,7 @@ def export_rows(conn, params: dict[str, Any]) -> list[dict[str, Any]]:
                 t["name"] for t in tag_map.get(int(row["id"]), []) if t["source"] == "ai"
             ),
             "ai_description": ai_desc,
+            "ai_category": ai_category,
             "camera": row["camera_model"] or row["camera_make"] or "",
             "lens": row["lens"] or "",
             "width": row["width"],
@@ -1101,7 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
         output.write("\ufeff")
         fields = [
             "filename", "path", "rel_path", "taken_at", "taken_source", "place", "tags",
-            "manual_tags", "ai_tags", "ai_description",
+            "manual_tags", "ai_tags", "ai_category", "ai_description",
             "camera", "lens", "width", "height", "size", "favorite",
             "rating", "note", "gps_lat", "gps_lon", "group_id", "group_count",
         ]

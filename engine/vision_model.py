@@ -3,8 +3,8 @@
 设计原则：
 - 只访问本机 127.0.0.1 的 Ollama 服务，照片不离开用户电脑；
 - 使用 Python 标准库 urllib，不引入 requests 等额外依赖；
-- 输出受控词表标签 + 简短描述，作为 source=ai 的独立标签来源写入，
-  手动标签仍然优先（由 tags.attach_tag 保证）；
+- 输出主体大类 + 类内受控标签 + 简短描述，先判主体再分类以提升精度；
+  结果作为 source=ai 的独立标签来源写入，手动标签仍然优先（由 tags.attach_tag 保证）；
 - 任何 failure 都以 VisionError 抛出，由上层决定是否记为失败，不中断扫描。
 """
 from __future__ import annotations
@@ -21,29 +21,50 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
-# 受控词表：让模型从固定集合里挑，避免每次标签名称漂移、无法聚合。
-TAG_VOCAB = [
-    "人物", "人像", "自拍", "合影", "儿童", "宠物", "猫", "狗", "鸟", "昆虫",
-    "美食", "蛋糕", "咖啡", "酒水", "水果", "蔬菜", "食材",
-    "建筑", "城市", "街景", "夜景", "室内", "家居", "办公室",
-    "天空", "云", "海边", "沙滩", "湖泊", "河流", "瀑布", "山", "森林", "草原",
-    "花草", "绿植", "树木", "雪景", "日出", "日落", "秋叶", "樱花",
-    "文档", "截图", "屏幕", "文字", "票据", "图表", "书籍",
-    "汽车", "交通", "火车", "飞机", "船", "自行车",
-    "婚礼", "聚会", "运动", "玩具", "艺术品", "首饰", "美妆",
-    "黑白", "微距", "倒影", "雾气", "雨景", "火焰",
-]
+# 分层受控词表：先判定画面主体所属的大类，再只在该大类内部挑选细分标签。
+# 这样约束模型"先观察主体、后分类"，避免跨大类混选导致的识别精度问题。
+CATEGORY_VOCAB: dict[str, list[str]] = {
+    "人物": ["人像", "自拍", "合影", "儿童", "婴儿", "老人", "婚纱", "婚礼", "聚会", "人群", "工作照"],
+    "动物": ["宠物", "猫", "狗", "鸟", "昆虫", "鱼", "野生动物", "马", "动物园"],
+    "自然": ["天空", "云", "海边", "沙滩", "湖泊", "河流", "瀑布", "山", "森林", "草原",
+             "花草", "绿植", "树木", "雪景", "日出", "日落", "秋叶", "樱花", "星空",
+             "雾气", "雨景", "月亮", "倒影"],
+    "建筑": ["建筑", "城市", "街景", "夜景", "室内", "家居", "办公室", "古迹", "寺庙", "桥梁", "地标"],
+    "设计": ["艺术品", "绘画", "插画", "海报", "Logo", "UI界面", "排版", "抽象", "对称", "极简", "手作"],
+    "美食": ["美食", "蛋糕", "咖啡", "酒水", "水果", "蔬菜", "食材", "中餐", "西餐", "甜点", "餐桌"],
+    "交通": ["汽车", "交通", "火车", "飞机", "船", "自行车", "摩托车", "公路"],
+    "文档": ["文档", "截图", "屏幕", "文字", "票据", "图表", "书籍", "笔记", "代码"],
+    "其他": ["黑白", "微距", "火焰", "玩具", "首饰", "美妆", "烟雾", "光影"],
+}
 
-PROMPT_TEMPLATE = """你是照片内容识别助手。请只根据画面里确实可见的内容，从下面的候选标签中选择 1 到 {max_tags} 个最贴切的标签，并用一句不超过 30 字的中文描述照片。
+CATEGORIES = list(CATEGORY_VOCAB)
+ALL_TAGS = [tag for tags in CATEGORY_VOCAB.values() for tag in tags]
+# 兼容旧引用：扁平词表仍可用，但识别流程以 CATEGORY_VOCAB 为准。
+TAG_VOCAB = ALL_TAGS
 
-候选标签（只能从中选择，不要自造）：
-{vocab}
+_CATEGORY_LINES = "\n".join(
+    f"- {category}：{'、'.join(tags)}" for category, tags in CATEGORY_VOCAB.items()
+)
+
+PROMPT_TEMPLATE = """你是照片内容识别助手。请严格按"先观察主体、再分类"的两步法分析这张照片。
+
+第一步：观察画面主体（画面里最主要、最突出的内容），判断它属于哪个大类。
+大类只能是：{categories}
+
+第二步：只从你选定大类下面的候选标签中，挑 1 到 {max_tags} 个画面里确实可见的细分标签。
+不要跨大类挑选，也不要自造标签。
+
+各大类候选标签：
+{category_lines}
+
+最后用一句不超过 30 字的中文描述照片。
 
 要求：
 - 只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。
-- 格式：{{"tags":[{{"name":"标签名","confidence":0.0到1.0的数字}}],"description":"一句话描述"}}
+- 格式：{{"category":"大类","tags":[{{"name":"细分标签名","confidence":0.0到1.0的数字}}],"description":"一句话描述"}}
+- category 必须是上面列出的大类之一；tags 必须全部来自该大类的候选标签。
 - 置信度表示你对该标签的把握程度；没有把握的标签宁可不选。
-- 如果无法判断，tags 返回空数组，description 写"无法识别画面内容"。
+- 如果主体不明确，category 填"其他"，tags 返回空数组，description 写"无法识别画面内容"。
 
 照片："""
 
@@ -129,12 +150,17 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 
 def _normalize_result(data: dict[str, Any], max_tags: int) -> dict[str, Any]:
-    vocab = set(TAG_VOCAB)
-    tags: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    """解析并校验分层结果：大类必须合法，标签必须属于所选大类。
+
+    当模型给出的 category 不合法但与标签能对应上时，会按标签反推大类，
+    避免整张照片的结果因单个字段抖动而丢弃；仍无法判断则大类留空。
+    """
+    max_tags = _safe_int(max_tags, 5, 1, 10)
     raw_tags = data.get("tags") or []
     if not isinstance(raw_tags, list):
         raw_tags = []
+
+    candidates: list[tuple[str, float]] = []
     for item in raw_tags:
         if isinstance(item, str):
             name, confidence = item.strip(), None
@@ -143,31 +169,66 @@ def _normalize_result(data: dict[str, Any], max_tags: int) -> dict[str, Any]:
             confidence = item.get("confidence")
         else:
             continue
-        if not name or name not in vocab or name in seen:
-            continue
         try:
             score = float(confidence) if confidence is not None else 0.8
         except (TypeError, ValueError):
             score = 0.8
         score = max(0.0, min(1.0, score))
-        if score < 0.35:
-            continue
-        tags.append({"name": name, "confidence": round(score, 2)})
-        seen.add(name)
-        if len(tags) >= max_tags:
-            break
+        if name and score >= 0.35:
+            candidates.append((name, score))
+
+    # 标签 -> 所属大类（同一标签可能在不同类里，取第一个即可）
+    tag_owner: dict[str, str] = {}
+    for category, names in CATEGORY_VOCAB.items():
+        for name in names:
+            tag_owner.setdefault(name, category)
+
+    category = str(data.get("category") or data.get("primary_category") or "").strip()
+    if category not in CATEGORY_VOCAB:
+        category = ""
+
+    # 先按模型给出（或反推）的大类过滤；一旦该类没有任何合格标签，
+    # 再尝试用标签命中的大类作为整体类别，保证分层结果不自相矛盾。
+    def pick(allowed_category: str) -> list[dict[str, Any]]:
+        allowed = set(CATEGORY_VOCAB.get(allowed_category, []))
+        picked: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for name, score in candidates:
+            if name not in allowed or name in seen:
+                continue
+            picked.append({"name": name, "confidence": round(score, 2)})
+            seen.add(name)
+            if len(picked) >= max_tags:
+                break
+        picked.sort(key=lambda item: item["confidence"], reverse=True)
+        return picked
+
+    tags = pick(category) if category else []
+    if not tags:
+        hits: dict[str, int] = {}
+        for name, _ in candidates:
+            owner = tag_owner.get(name)
+            if owner:
+                hits[owner] = hits.get(owner, 0) + 1
+        if hits:
+            inferred = max(hits, key=lambda key: hits[key])
+            tags = pick(inferred)
+            if tags:
+                category = inferred
+
     description = str(data.get("description") or data.get("desc") or "").strip()[:120]
-    tags.sort(key=lambda item: item["confidence"], reverse=True)
-    return {"tags": tags, "description": description}
+    return {"category": category, "tags": tags, "description": description}
 
 
 def recognize_image(path: Path, *, host: str, model: str, max_side: int,
                     max_tags: int, timeout: int) -> dict[str, Any]:
-    """识别单张照片，返回 {"tags", "description"}。"""
+    """识别单张照片，返回 {"category", "tags", "description"}。"""
     base = _host_base(host)
     image_b64 = _encode_image(path, _safe_int(max_side, 768, 256, 1536))
     prompt = PROMPT_TEMPLATE.format(
-        max_tags=_safe_int(max_tags, 5, 1, 10), vocab="、".join(TAG_VOCAB)
+        max_tags=_safe_int(max_tags, 5, 1, 10),
+        categories="、".join(CATEGORIES),
+        category_lines=_CATEGORY_LINES,
     )
     payload = {
         "model": model,

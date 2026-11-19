@@ -8,7 +8,9 @@ from .db import local_stamp
 from .gazetteer import nearest_city
 
 PLACE_COLORS = ["#e9b872", "#7fd1b9", "#8ab4f8", "#e58f8f", "#b8a1e3", "#9ccf72"]
-DEFAULT_RADIUS_M = 300
+# 5 公里内的 GPS 照片归为同一个地点
+DEFAULT_RADIUS_M = 5000
+CLUSTER_RADIUS_M = DEFAULT_RADIUS_M
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -66,9 +68,15 @@ def _auto_place_name(conn: sqlite3.Connection) -> str:
 
 def assign_place(conn: sqlite3.Connection, lat: float, lon: float) -> int:
     """返回照片应归属的地点 id；没有匹配就创建一个自动聚类。"""
-    # 先按经纬度包围盒筛一遍，再算精确距离
-    dlat = 0.02
-    dlon = 0.02 / max(0.15, math.cos(math.radians(lat)))
+    # 先按经纬度包围盒筛一遍，再算精确距离。
+    # 包围盒要能覆盖库里最大的地点半径（含用户手动设的大半径地点），否则 5km 聚类会漏匹配。
+    max_radius = conn.execute(
+        "SELECT COALESCE(MAX(radius_m), ?) FROM places WHERE lat IS NOT NULL AND lon IS NOT NULL",
+        (CLUSTER_RADIUS_M,),
+    ).fetchone()[0]
+    span_deg = max(0.05, (float(max_radius) / 111000.0) * 1.1)
+    dlat = span_deg
+    dlon = span_deg / max(0.15, math.cos(math.radians(lat)))
     rows = conn.execute(
         """SELECT id, lat, lon, radius_m FROM places
            WHERE lat IS NOT NULL AND lon IS NOT NULL
@@ -102,6 +110,70 @@ def assign_place(conn: sqlite3.Connection, lat: float, lon: float) -> int:
         radius_m=DEFAULT_RADIUS_M,
         kind="auto",
     )
+
+
+def consolidate_nearby_places(conn: sqlite3.Connection,
+                              radius_m: int = CLUSTER_RADIUS_M) -> int:
+    """把 radius_m 内的重复地点合并为一个，实现“5km 内算同一地点”。
+
+    规则：
+    - 只处理有坐标的地点；无坐标的纯手动命名地点不参与。
+    - 参与聚类的地点半径统一提升到 radius_m，保证后续扫描在 5km 内都能匹配到。
+    - 按 id 升序贪心分簇：某地点与簇内任一 anchor 距离 <= radius_m 即归入该簇。
+    - 每簇选锚点：优先 id 最小的 kind='manual' 手动地点，否则取 id 最小者。
+      两个手动地点即使距离 < 5km 也分属不同簇（簇锚点一旦是手动点，不再被并入别的簇），
+      尊重用户手动建立的地点。
+    - 被合并地点的 photos / folder_places 引用重定向到锚点，再删除旧地点，
+      避免 folder_places 的外键级联把文件夹地点规则一起删掉。
+    - 返回被删除（合并掉）的地点数量；可安全重复执行。
+    """
+    rows = conn.execute(
+        """SELECT id, name, lat, lon, radius_m, kind FROM places
+           WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY id"""
+    ).fetchall()
+    if not rows:
+        return 0
+
+    radius_m = max(30, int(radius_m))
+    clusters: list[list[sqlite3.Row]] = []
+    for row in rows:
+        lat, lon = float(row["lat"]), float(row["lon"])
+        # 手动地点始终是独立锚点：既不被并入别的簇，也不吞并别的手动地点
+        if row["kind"] == "manual":
+            clusters.append([row])
+            continue
+        # 同时靠近手动锚点和自动锚点时，优先归入手动地点（尊重用户命名）
+        ordered = sorted(clusters, key=lambda cl: cl[0]["kind"] != "manual")
+        for cluster in ordered:
+            anchor = cluster[0]
+            if haversine_m(lat, lon, float(anchor["lat"]), float(anchor["lon"])) <= radius_m:
+                cluster.append(row)
+                break
+        else:
+            clusters.append([row])
+
+    removed = 0
+    radius_updated = 0
+    for cluster in clusters:
+        manual = [item for item in cluster if item["kind"] == "manual"]
+        anchor = (manual[0] if manual else cluster[0])
+        # 统一半径到 5km，保证后续扫描在范围内都能命中该地点
+        if int(anchor["radius_m"]) < radius_m:
+            conn.execute("UPDATE places SET radius_m = ? WHERE id = ?", (radius_m, anchor["id"]))
+            radius_updated += 1
+        for item in cluster:
+            if int(item["id"]) == int(anchor["id"]):
+                continue
+            old_id = int(item["id"])
+            conn.execute("UPDATE photos SET place_id = ? WHERE place_id = ?", (anchor["id"], old_id))
+            conn.execute(
+                "UPDATE folder_places SET place_id = ? WHERE place_id = ?", (anchor["id"], old_id)
+            )
+            conn.execute("DELETE FROM places WHERE id = ?", (old_id,))
+            removed += 1
+    if removed or radius_updated:
+        conn.commit()
+    return removed
 
 
 def migrate_auto_place_names(conn: sqlite3.Connection) -> int:

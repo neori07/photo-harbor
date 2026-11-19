@@ -114,7 +114,11 @@ class AIJob:
                         max_tags=max_tags, timeout=timeout,
                     )
                     recognized += 1
+                    category = str(result.get("category") or "").strip()
                     tags = [(item["name"], "ai", item["confidence"]) for item in result["tags"]]
+                    # 主体大类也作为一个 ai 标签挂载，方便按「人物/动物/自然…」筛选
+                    if category:
+                        tags.insert(0, (category, "ai", 0.9))
                     # 先清掉旧的 AI 标签（不动手动标签），再写入新结果
                     conn.execute(
                         "DELETE FROM photo_tags WHERE photo_id = ? AND source = 'ai'", (photo_id,)
@@ -123,6 +127,7 @@ class AIJob:
                     ai_json = {
                         "description": result.get("description", ""),
                         "model": model,
+                        "category": category,
                         "tags": result["tags"],
                     }
                     conn.execute(
