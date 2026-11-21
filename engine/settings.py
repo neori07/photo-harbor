@@ -12,7 +12,8 @@ DEFAULTS: dict[str, Any] = {
         "model": "qwen3-vl:4b-instruct",
         "timeout": 180,
         "max_tags": 5,
-        "max_side": 768,
+        # 提高输入分辨率，保留人脸/食物细节，显著改善人物与美食的判定
+        "max_side": 1024,
     }
 }
 
