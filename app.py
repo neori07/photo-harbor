@@ -30,7 +30,7 @@ from engine.ai_job import AIJob, AIJobBusy
 from engine.db import connect, init_db, local_stamp, row_to_dict
 from engine.folder_places import apply_to_folder, set_rule, subfolder_overview
 from engine.groups import update_content_groups
-from engine.keywords import normalize_tag
+from engine.keywords import normalize_tag, prune_artifact_tags
 from engine.metadata import IMAGE_EXTENSIONS
 from engine.places import consolidate_nearby_places, create_place, migrate_auto_place_names
 from engine.scanner import ScanBusy, Scanner
@@ -61,9 +61,11 @@ class AppContext:
         init_db(self.db_path)
         conn = connect(self.db_path)
         try:
-            # 5km 内的近邻地点合并、统一聚类半径，再补可读地名
+            # 近邻地点合并、统一聚类半径，再补可读地名
             consolidate_nearby_places(conn)
             migrate_auto_place_names(conn)
+            # 清理旧库里由“拷贝/已增强”等编辑痕迹词产生的自动标签（不动手动标签）
+            prune_artifact_tags(conn)
         finally:
             conn.close()
         self.scanner = Scanner(self.db_path, self.data_dir, self.thumbs_dir)

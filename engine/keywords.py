@@ -44,6 +44,22 @@ STOPWORDS = {
     "手机", "电脑", "壁纸", "头像", "封面", "文件", "文档",
 }
 
+# 图像编辑 / 复制 / 导出软件留在文件名里的痕迹词。这些是处理过程的标记，
+# 不是照片内容，绝不能作为分类标签（如“拷贝”“已增强-NR”）。
+EDIT_ARTIFACT_WORDS = {
+    # 复制 / 备份
+    "拷贝", "副本", "复件", "备份", "拷贝件", "copy", "copied",
+    # AI 增强 / 修复 / 超分
+    "已增强", "增强", "ai增强", "ai修复", "高清修复", "超分", "超清", "修复",
+    "enhanced", "enhance", "upscaled", "restored",
+    # 编辑 / 修图 / 调色
+    "已编辑", "已修改", "已修图", "修图后", "修图", "调色后", "调色", "后期",
+    "降噪", "去噪", "锐化", "磨皮", "美化", "处理", "edited", "retouched",
+    # 增强类软件常见的缩写后缀（含降噪缩写 NR）
+    "nr", "dnr", "nr增强", "denoise",
+}
+STOPWORDS.update(EDIT_ARTIFACT_WORDS)
+
 DATE_RE = re.compile(
     r"(?<!\d)(?:19|20)\d{2}[-_.年]?(?:0?[1-9]|1[0-2])[-_.月]?(?:0?[1-9]|[12]\d|3[01])日?"
 )
@@ -59,6 +75,13 @@ NUMERIC_RE = re.compile(r"^[\d\W_]+$")
 EDGE_DIGITS_RE = re.compile(r"^\d+|\d+$")
 WHITESPACE_RE = re.compile(r"\s+")
 TOKEN_SPLIT_RE = re.compile(r"[\s_\-—–+.,，。、;；:：/\\|()（）\[\]【】{}<>《》\"'“”‘’!！?？@#$%^&*~`]+")
+
+# 首尾粘连的编辑痕迹词（如“海边拷贝”“已增强NR海边”），按长度倒序避免“增强”抢在“已增强”前
+_ARTIFACT_EDGE = "|".join(
+    re.escape(w) for w in sorted(EDIT_ARTIFACT_WORDS, key=len, reverse=True)
+)
+ARTIFACT_PREFIX_RE = re.compile(r"^(?:" + _ARTIFACT_EDGE + r")", re.IGNORECASE)
+ARTIFACT_SUFFIX_RE = re.compile(r"(?:" + _ARTIFACT_EDGE + r")$", re.IGNORECASE)
 
 
 def normalize_tag(value: str) -> str:
@@ -78,7 +101,13 @@ def _clean_token(token: str) -> str:
     token = DATETIME_RE.sub("", token)
     token = CAMERA_CODE_RE.sub("", token)
     token = EDGE_DIGITS_RE.sub("", token)
-    token = token.strip(" -_.")
+    # 剥除首尾粘连的编辑痕迹词，避免“海边拷贝”“已增强NR”这类粘连词成为标签
+    prev = None
+    while prev != token:
+        prev = token
+        token = ARTIFACT_PREFIX_RE.sub("", token)
+        token = ARTIFACT_SUFFIX_RE.sub("", token)
+        token = token.strip(" -_.")
     return token
 
 
@@ -144,3 +173,35 @@ def extract_keyword_tags(stem: str, rel_parts: list[str] | tuple[str, ...], limi
 def extract_filename_tags(path_name: str, rel_parts: list[str], limit: int = 8) -> list[str]:
     stem = path_name.rsplit(".", 1)[0] if "." in path_name else path_name
     return extract_keyword_tags(stem, rel_parts, limit=limit)
+
+
+def prune_artifact_tags(conn) -> int:
+    """清理旧库里由编辑痕迹词产生的自动标签。
+
+    只删 source != 'manual' 的痕迹标签；手动标签一律保留（用户可能刻意用这些词做标记）。
+    同时清掉不再被任何照片引用的孤儿标签。返回删除的 photo_tags 行数。
+    """
+    artifacts = {word.casefold() for word in EDIT_ARTIFACT_WORDS}
+    rows = conn.execute(
+        """SELECT pt.photo_id, pt.tag_id, pt.source, t.name
+           FROM photo_tags pt JOIN tags t ON t.id = pt.tag_id"""
+    ).fetchall()
+    removed = 0
+    for row in rows:
+        if row["source"] == "manual":
+            continue
+        name = unicodedata.normalize("NFKC", str(row["name"] or "")).strip().casefold()
+        if name in artifacts:
+            conn.execute(
+                "DELETE FROM photo_tags WHERE photo_id = ? AND tag_id = ? AND source != 'manual'",
+                (row["photo_id"], row["tag_id"]),
+            )
+            removed += 1
+    # 清掉没有任何关联的孤儿标签
+    conn.execute(
+        """DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM photo_tags)
+           AND id NOT IN (SELECT tag_id FROM folder_tags)"""
+    )
+    if removed:
+        conn.commit()
+    return removed
