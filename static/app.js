@@ -1396,7 +1396,7 @@ function openScanModal() {
       </div>
       ${folders.length ? `<label class="modal-label">最近使用</label><div class="recent-list">${folders.map((folder) => `<button class="recent-item" data-scan-recent="${escapeHtml(folder.path)}">${icon('folder')}<span>${escapeHtml(folder.path)}</span></button>`).join('')}</div>` : ''}
       <div class="form-error" id="scanError" hidden></div>
-      <div class="modal-note">${icon('info')}<span>支持 JPG / JPEG / PNG / WEBP / BMP / TIFF / GIF。会自动递归子文件夹。若照片很多，扫描会花几分钟，期间可以继续浏览旧索引。</span></div>`,
+      <div class="modal-note">${icon('info')}<span>支持 JPG / JPEG / PNG / WEBP / BMP / TIFF / GIF。会自动递归子文件夹；含多个照片子文件夹的总文件夹会自动拆成多个库条目。<b>总文件夹和子文件夹可以同时添加</b>，同一张照片只归入路径最具体的那个，不会重复索引。若照片很多，扫描会花几分钟，期间可以继续浏览旧索引。</span></div>`,
     footer: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="scanStart">开始扫描</button>`,
     onMount: (modal) => {
       const input = $('#scanPath', modal);

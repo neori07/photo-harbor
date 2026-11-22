@@ -116,11 +116,15 @@ class Scanner:
                           finished_at=local_stamp(), elapsed=round(time.monotonic() - self._started_monotonic, 1))
                 return
 
+            # 父子文件夹允许同时存在；每张照片只归属路径最具体的那个条目
+            all_folders = conn.execute("SELECT id, path FROM folders").fetchall()
             ai_candidates: list[int] = []
             for index, folder in enumerate(folders):
                 if self._cancel.is_set():
                     break
-                ai_candidates.extend(self._scan_folder(conn, folder, index, len(folders)))
+                ai_candidates.extend(
+                    self._scan_folder(conn, folder, index, len(folders), all_folders)
+                )
 
             if not self._cancel.is_set():
                 self._set(phase="grouping", message="正在整理同组素材…")
@@ -193,8 +197,56 @@ class Scanner:
                 break
         return files, unsupported
 
+    @staticmethod
+    def _folder_paths(folder_rows: list[sqlite3.Row]) -> list[tuple[int, Path]]:
+        """按路径深度从深到浅排序，方便给照片找最具体的归属文件夹。"""
+        paths: list[tuple[int, Path]] = []
+        for row in folder_rows:
+            try:
+                paths.append((int(row["id"]), Path(row["path"]).resolve()))
+            except OSError:
+                continue
+        paths.sort(key=lambda item: len(item[1].parts), reverse=True)
+        return paths
+
+    @staticmethod
+    def _owner_for(path: Path, folder_paths: list[tuple[int, Path]],
+                   fallback: tuple[int, Path]) -> tuple[int, Path]:
+        """返回照片应归属的文件夹（id, 根路径）；最具体的已登记目录优先。"""
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return fallback
+        for folder_id, folder_path in folder_paths:
+            try:
+                if resolved.is_relative_to(folder_path):
+                    return folder_id, folder_path
+            except ValueError:
+                continue
+        return fallback
+
+    def _photo_row(self, conn: sqlite3.Connection, path: Path) -> sqlite3.Row | None:
+        """按绝对路径查照片记录，跨文件夹共用（photos.path 是唯一键）。
+
+        Windows 的 8.3 短路径与解析后的长路径可能指向同一文件，两边都要查到。
+        """
+        canonical = str(path.resolve())
+        row = conn.execute("SELECT * FROM photos WHERE path = ?", (canonical,)).fetchone()
+        if row is None and canonical != str(path):
+            row = conn.execute("SELECT * FROM photos WHERE path = ?", (str(path),)).fetchone()
+        return row
+
+    @staticmethod
+    def _rel_path(path: Path, owner_path: Path) -> str:
+        """计算相对归属目录的路径，兼容 Windows 8.3 短路径与解析后的长路径。"""
+        try:
+            return path.relative_to(owner_path).as_posix()
+        except ValueError:
+            return path.resolve().relative_to(owner_path).as_posix()
+
     def _scan_folder(self, conn: sqlite3.Connection, folder: sqlite3.Row,
-                     index: int, total_folders: int) -> list[int]:
+                     index: int, total_folders: int,
+                     all_folders: list[sqlite3.Row]) -> list[int]:
         folder_id = int(folder["id"])
         folder_path = Path(folder["path"])
         folder_label = folder["name"]
@@ -213,19 +265,36 @@ class Scanner:
         self._set(phase="scanning", total=total, unsupported=unsupported,
                   message=f"找到 {total} 张照片" + (f"，跳过 {unsupported} 个 HEIC/AVIF" if unsupported else ""))
 
-        existing_rows = conn.execute(
-            "SELECT * FROM photos WHERE folder_id = ?", (folder_id,)
-        ).fetchall()
-        existing = {row["path"]: row for row in existing_rows}
+        folder_paths = self._folder_paths(all_folders)
+        fallback = (folder_id, folder_path)
         seen_ids: set[int] = set()
-        place_rules = rules_for_folder(conn, folder_id)
+        rules_cache: dict[int, dict[str, int]] = {}
+
+        def rules_for(owner_id: int) -> dict[str, int]:
+            if owner_id not in rules_cache:
+                rules_cache[owner_id] = rules_for_folder(conn, owner_id)
+            return rules_cache[owner_id]
 
         pending: list[Path] = []
         photo_ids: list[int] = []  # 本次新增/更新的照片，供扫描后自动 AI 识别使用
         unchanged = 0
         for path in files:
-            row = existing.get(str(path))
+            row = self._photo_row(conn, path)
+            canonical = str(path.resolve())
+            if row is not None and row["path"] != canonical:
+                # 统一成规范化路径，避免短路径/长路径被当成两张不同照片
+                try:
+                    conn.execute("UPDATE photos SET path = ? WHERE id = ?", (canonical, row["id"]))
+                except sqlite3.IntegrityError:
+                    pass
+            owner_id, owner_path = self._owner_for(path, folder_paths, fallback)
             if row is not None:
+                # 父/子文件夹同时存在时，照片可能被之前扫描归到了较浅的条目，迁到最具体条目
+                if int(row["folder_id"]) != owner_id:
+                    conn.execute(
+                        "UPDATE photos SET folder_id = ?, rel_path = ?, missing = 0 WHERE id = ?",
+                        (owner_id, self._rel_path(path, owner_path), row["id"]),
+                    )
                 try:
                     stat = path.stat()
                 except OSError:
@@ -238,7 +307,8 @@ class Scanner:
                     and thumb.is_file()
                 ):
                     conn.execute("UPDATE photos SET missing = 0 WHERE id = ?", (row["id"],))
-                    seen_ids.add(int(row["id"]))
+                    if owner_id == folder_id:
+                        seen_ids.add(int(row["id"]))
                     unchanged += 1
                     continue
             pending.append(path)
@@ -271,33 +341,37 @@ class Scanner:
                 path = futures[future]
                 processed += 1
                 try:
-                    data = future.result()
-                    rel_path = path.relative_to(folder_path).as_posix()
-                    was_existing = str(path) in existing
+                    data = dict(future.result())
+                    canonical = str(path.resolve())
+                    data["path"] = canonical
+                    # 父子文件夹共存时，同一路径可能先被父文件夹扫描到；归属始终按最具体条目
+                    owner_id, owner_path = self._owner_for(path, folder_paths, fallback)
+                    rel_path = self._rel_path(path, owner_path)
+                    row = self._photo_row(conn, path)
                     moved_from: sqlite3.Row | None = None
-                    if not was_existing:
+                    if row is None:
                         # 同一张照片被移动/重命名后，优先复用旧记录以保留手动标签
                         candidates = conn.execute(
                             "SELECT * FROM photos WHERE file_hash = ? AND path <> ? LIMIT 4",
-                            (data["file_hash"], str(path)),
+                            (data["file_hash"], canonical),
                         ).fetchall()
                         for candidate in candidates:
                             if not Path(candidate["path"]).exists():
                                 moved_from = candidate
                                 break
-                    if was_existing or moved_from:
-                        source_row = existing.get(str(path)) or moved_from
+                    source_row = row or moved_from
+                    if source_row is not None:
                         photo_id = int(source_row["id"])
-                        self._update_photo(conn, photo_id, folder_id, rel_path, data,
+                        self._update_photo(conn, photo_id, owner_id, rel_path, data,
                                            existing=source_row)
                         updated += 1
                     else:
-                        photo_id = self._insert_photo(conn, folder_id, rel_path, data)
+                        photo_id = self._insert_photo(conn, owner_id, rel_path, data)
                         added += 1
                     seen_ids.add(photo_id)
                     photo_ids.append(photo_id)
-                    self._write_auto_tags(conn, photo_id, folder_id, path.name, rel_path, data)
-                    self._assign_photo_place(conn, photo_id, data, rel_path, place_rules)
+                    self._write_auto_tags(conn, photo_id, owner_id, path.name, rel_path, data)
+                    self._assign_photo_place(conn, photo_id, data, rel_path, rules_for(owner_id))
                     conn.commit()
                 except PhotoError as exc:
                     errors += 1

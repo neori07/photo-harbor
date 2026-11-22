@@ -645,18 +645,20 @@ def normalize_folder_path(raw: str) -> Path:
 
 def check_folder_overlap(conn, path: Path, exclude_id: int | None = None,
                          rows: list | None = None) -> None:
+    """只拒绝完全重复的路径；父子文件夹允许共存。
+
+    照片归属由扫描器按「路径最具体」决定，因此总文件夹和子文件夹可以同时
+    添加而不会重复索引同一张照片。
+    """
     if rows is None:
         rows = conn.execute("SELECT id, path FROM folders").fetchall()
     for row in rows:
         if exclude_id is not None and int(row["id"]) == exclude_id:
             continue
-        existing = Path(row["path"]).resolve()
-        if path == existing:
-            raise ApiError("这个文件夹已经添加过了", 409)
         try:
-            if path.is_relative_to(existing) or existing.is_relative_to(path):
-                raise ApiError("该文件夹与已添加的文件夹重叠，请选择更精确的目录", 409)
-        except ValueError:
+            if Path(row["path"]).resolve() == path:
+                raise ApiError("这个文件夹已经添加过了", 409)
+        except OSError:
             continue
 
 
