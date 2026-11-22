@@ -1810,14 +1810,16 @@ async function openFolderPlaceModal(folder) {
     data = await api(`/api/folders/${folder.id}/places`);
   } catch (err) { toast(err.message, 'error'); return; }
   const places = state.facets?.places || [];
+  const placeOptions = places.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
   const rows = data.items.map((item) => {
     const options = places.map((p) => `<option value="${p.id}" ${p.id === item.place_id ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
     const indent = Math.min(item.depth || 0, 6) * 14;
     return `
       <div class="folder-place-row" style="padding-left:${indent}px">
+        <label class="fpr-check" title="选中以批量设置"><input type="checkbox" class="fpr-cb" data-fpr-dir="${escapeHtml(item.rel_dir)}"></label>
         <span class="fpr-name" title="${escapeHtml(item.rel_dir)}">${icon('folder')} ${escapeHtml(item.path)}</span>
         <span class="fpr-count">${item.photo_count} 张</span>
-        <select class="place-select fpr-select" data-fpr-dir="${escapeHtml(item.rel_dir)}">
+        <select class="place-select fpr-select" data-fpr-single="${escapeHtml(item.rel_dir)}">
           <option value="">未设置（用 GPS / 手动）</option>
           ${options}
           <option value="__new__">+ 新建地点…</option>
@@ -1826,17 +1828,60 @@ async function openFolderPlaceModal(folder) {
   }).join('');
   showModal({
     title: '子文件夹地点',
-    subtitle: `「${folder.name}」· 逐个给子文件夹设地点，递归应用到下级目录`,
+    subtitle: `「${folder.name}」· 可逐个设置，也可勾选多个子文件夹批量标记`,
     wide: true,
     body: `
+      <div class="folder-place-batch">
+        <label class="fpr-select-all"><input type="checkbox" id="fprSelectAll"> 全选</label>
+        <select class="place-select" id="fprBatchPlace">
+          <option value="__choose__">选择地点…</option>
+          ${placeOptions}
+          <option value="__new__">+ 新建地点…</option>
+        </select>
+        <button class="btn btn-primary" id="fprBatchApply">批量标记</button>
+        <span class="fpr-batch-hint" id="fprBatchHint">未选中目录</span>
+      </div>
       <div class="folder-place-list" id="folderPlaceList">${rows || '<div class="timeline-empty">这个文件夹里还没有照片，扫描后再来设置地点</div>'}</div>
-      <div class="modal-note">${icon('info')}<span>设置的地点会应用到此目录及所有下级目录的照片；<b>已经手动设过地点的照片不会被覆盖</b>，没设地点时用 GPS 自动聚类。新扫描进来的照片会自动继承。</span></div>`,
+      <div class="modal-note">${icon('info')}<span>给某个目录设地点后，会递归应用到它及所有下级目录；<b>已经手动设过地点的照片不会被覆盖</b>。勾选多个目录可用上方「批量标记」一次设为同一地点。新扫描进来的照片会自动继承。</span></div>`,
     footer: '<button class="btn btn-primary" data-modal-close>完成</button>',
     onMount: (modal) => {
+      const selectAll = modal.querySelector('#fprSelectAll');
+      const batchPlace = modal.querySelector('#fprBatchPlace');
+      const batchApply = modal.querySelector('#fprBatchApply');
+      const batchHint = modal.querySelector('#fprBatchHint');
+      const checks = () => Array.from(modal.querySelectorAll('.fpr-cb'));
+      const selectedDirs = () => checks().filter((cb) => cb.checked).map((cb) => cb.dataset.fprDir);
+      const syncHint = () => {
+        const n = selectedDirs().length;
+        batchHint.textContent = n ? `已选中 ${n} 个目录` : '未选中目录';
+        batchApply.disabled = n === 0;
+      };
+      batchApply.disabled = true;
+
+      if (selectAll) selectAll.addEventListener('change', () => {
+        checks().forEach((cb) => { cb.checked = selectAll.checked; });
+        syncHint();
+      });
+      checks().forEach((cb) => cb.addEventListener('change', () => {
+        selectAll.checked = checks().length > 0 && checks().every((c) => c.checked);
+        syncHint();
+      }));
+
+      batchApply.addEventListener('click', async () => {
+        const dirs = selectedDirs();
+        if (!dirs.length) { toast('请先勾选子文件夹', 'error'); return; }
+        if (batchPlace.value === '__choose__') { toast('请先选择地点', 'error'); return; }
+        if (batchPlace.value === '__new__') {
+          openNewPlaceModal([], { onCreated: (place) => applyBatch(folder, dirs, place.id) });
+          return;
+        }
+        await applyBatch(folder, dirs, Number(batchPlace.value));
+      });
+
       let pending = null;
-      modal.querySelectorAll('[data-fpr-dir]').forEach((select) => {
+      modal.querySelectorAll('[data-fpr-single]').forEach((select) => {
         select.addEventListener('change', async () => {
-          const relDir = select.dataset.fprDir;
+          const relDir = select.dataset.fprSingle;
           const value = select.value;
           if (value === '__new__') {
             pending = relDir;
@@ -1855,16 +1900,31 @@ async function openFolderPlaceModal(folder) {
   });
 }
 
+async function applyBatch(folder, relDirs, placeId) {
+  try {
+    const result = await api(`/api/folders/${folder.id}/places`, {
+      method: 'POST',
+      body: { rules: relDirs.map((rel_dir) => ({ rel_dir, place_id: placeId })) },
+    });
+    toast(`已将 ${relDirs.length} 个目录标记地点${result.updated ? `，更新 ${result.updated} 张照片` : ''}`, 'success');
+    await refreshFolderPlaces(folder);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
 async function assignFolderPlace(folder, relDir, placeId) {
   try {
     const result = await api(`/api/folders/${folder.id}/places`, {
       method: 'POST', body: { rel_dir: relDir, place_id: placeId },
     });
     toast(`地点已应用${result.updated ? `到 ${result.updated} 张照片` : ''}`, 'success');
-    await Promise.all([loadState(), loadFacets(), loadPhotos(true, { keepScroll: true })]);
-    if (state.current) await reloadDetail(state.current.id);
-    await openFolderPlaceModal(folder);
+    await refreshFolderPlaces(folder);
   } catch (err) { toast(err.message, 'error'); }
+}
+
+async function refreshFolderPlaces(folder) {
+  await Promise.all([loadState(), loadFacets(), loadPhotos(true, { keepScroll: true })]);
+  if (state.current) await reloadDetail(state.current.id);
+  await openFolderPlaceModal(folder);
 }
 
 /* ------------------------------ 文件夹关键词 ------------------------------ */

@@ -723,20 +723,45 @@ def update_folder_tags(ctx: AppContext, folder_id: int, add_tags: list[str],
 
 
 def _set_folder_place_handler(ctx: AppContext, folder_id: int, data: dict[str, Any]) -> dict[str, Any]:
-    """给某个子文件夹设置/清除地点规则，并立即重算该文件夹内的照片地点。"""
+    """给子文件夹设置/清除地点规则，并立即重算照片地点。
+
+    两种用法：
+    - 单条：`{"rel_dir": "...", "place_id": ...}`
+    - 批量：`{"rules": [{"rel_dir": "...", "place_id": ...}, ...]}`
+      一次事务内写入多条规则，再统一重算，适合"把多个子文件夹批量标为同一地点"。
+    """
     conn = ctx.conn()
     try:
         folder = conn.execute("SELECT * FROM folders WHERE id = ?", (folder_id,)).fetchone()
         if not folder:
             raise ApiError("文件夹不存在", 404)
-        rel_dir = str(data.get("rel_dir") or "")
-        raw_place = data.get("place_id", "__missing__")
-        if raw_place == "__missing__":
-            raise ApiError("缺少 place_id")
-        place_id = None if raw_place in (None, "", "none", "null") else int(raw_place)
+
+        def parse_place(value: Any) -> int | None:
+            if value in (None, "", "none", "null"):
+                return None
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                raise ApiError("place_id 无效")
+
+        raw_rules = data.get("rules")
+        if raw_rules is not None:
+            if not isinstance(raw_rules, list) or not raw_rules:
+                raise ApiError("规则列表为空")
+            parsed: list[tuple[str, int | None]] = []
+            for item in raw_rules:
+                if not isinstance(item, dict) or "place_id" not in item:
+                    raise ApiError("批量规则格式错误")
+                parsed.append((str(item.get("rel_dir") or ""), parse_place(item.get("place_id"))))
+        else:
+            if "place_id" not in data:
+                raise ApiError("缺少 place_id")
+            parsed = [(str(data.get("rel_dir") or ""), parse_place(data.get("place_id")))]
+
         try:
             conn.execute("BEGIN IMMEDIATE")
-            set_rule(conn, folder_id, rel_dir, place_id)
+            for rel_dir, place_id in parsed:
+                set_rule(conn, folder_id, rel_dir, place_id)
             changed = apply_to_folder(conn, folder_id)
             conn.commit()
         except ValueError as exc:
@@ -747,8 +772,7 @@ def _set_folder_place_handler(ctx: AppContext, folder_id: int, data: dict[str, A
             raise
         return {
             "folder_id": folder_id,
-            "rel_dir": rel_dir.replace("\\", "/").strip("/"),
-            "place_id": place_id,
+            "rules": [{"rel_dir": d.replace("\\", "/").strip("/"), "place_id": p} for d, p in parsed],
             "updated": changed,
         }
     finally:
