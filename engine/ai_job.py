@@ -1,7 +1,8 @@
-"""手动批量 AI 识别任务。
+"""批量 AI 识别任务（手动触发或扫描后自动触发）。
 
-后台线程处理，支持进度查询与取消。识别结果以 source='ai' 写入 photo_tags，
-并保存描述到 photos.ai_json；手动标签由 tags.attach_tag 保证不被覆盖。
+后台线程处理，支持进度查询与取消。识别成功后会用 AI 结果**替换**文件名/画面
+启发式产生的旧标签，只保留用户手动标签与文件夹标签，避免"猫被导入时打成
+人像"这类误判残留；同时保存描述到 photos.ai_json。
 """
 from __future__ import annotations
 
@@ -119,9 +120,14 @@ class AIJob:
                     # 主体大类也作为一个 ai 标签挂载，方便按「人物/动物/自然…」筛选
                     if category:
                         tags.insert(0, (category, "ai", 0.9))
-                    # 先清掉旧的 AI 标签（不动手动标签），再写入新结果
+                    # 清掉旧 AI 标签 + 导入时自动生成的标签（文件名/画面启发式），
+                    # 只保留 manual / folder 这两类用户主动设置的标签。
+                    # 画面启发式会把猫的暖色特写误判成「人像」，若不清理会与
+                    # 新写入的「动物/猫」并存，这正是用户看到的"原标签残留"。
                     conn.execute(
-                        "DELETE FROM photo_tags WHERE photo_id = ? AND source = 'ai'", (photo_id,)
+                        "DELETE FROM photo_tags WHERE photo_id = ? "
+                        "AND source IN ('ai', 'filename', 'visual')",
+                        (photo_id,),
                     )
                     attach_tags(conn, photo_id, tags)
                     ai_json = {

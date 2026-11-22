@@ -68,8 +68,33 @@ class AppContext:
             prune_artifact_tags(conn)
         finally:
             conn.close()
-        self.scanner = Scanner(self.db_path, self.data_dir, self.thumbs_dir)
         self.ai_job = AIJob(self.db_path, self.settings_path)
+        self.scanner = Scanner(
+            self.db_path, self.data_dir, self.thumbs_dir,
+            on_scan_complete=self._auto_recognize_after_scan,
+        )
+
+    def _auto_recognize_after_scan(self, photo_ids: list[int]) -> dict[str, Any]:
+        """扫描结束后自动识别新照片。服务不可用/任务占用时安全跳过，不影响扫描结果。"""
+        ai = load_settings(self.settings_path)["ai"]
+        if not ai.get("auto_recognize", True):
+            return {"started": 0, "note": "自动识别已关闭"}
+        if self.ai_job.snapshot()["running"]:
+            return {"started": 0, "note": "已有识别任务进行中，自动识别已跳过"}
+        host = str(ai.get("host") or "http://127.0.0.1:11434")
+        model = str(ai.get("model") or "qwen3-vl:4b-instruct")
+        status = check_service(host, timeout=3.0)
+        if not status["online"]:
+            return {"started": 0, "note": "Ollama 未连接，自动识别已跳过"}
+        if not model_available(host, model, timeout=3.0):
+            return {"started": 0, "note": f"模型「{model}」未就绪，自动识别已跳过"}
+        # 与手动识别保持一致的上限，避免一次导入几万张时排队过久
+        ids = list(dict.fromkeys(photo_ids))[:2000]
+        try:
+            self.ai_job.start(ids)
+        except AIJobBusy:
+            return {"started": 0, "note": "已有识别任务进行中，自动识别已跳过"}
+        return {"started": len(ids)}
 
     def conn(self):
         return connect(self.db_path)
@@ -579,6 +604,14 @@ def get_state(ctx: AppContext, conn) -> dict[str, Any]:
     ai_status["model_ready"] = (
         ai_status["online"] and model_available(ai_settings.get("host", ""), ai_settings.get("model", ""), timeout=1.5)
     ) if ai_status["online"] else False
+    # 把已保存的设置一并返回，设置弹窗才能真正显示上次保存的值
+    ai_status.update({
+        "host": str(ai_settings.get("host") or "http://127.0.0.1:11434"),
+        "max_tags": ai_settings.get("max_tags", 5),
+        "timeout": ai_settings.get("timeout", 180),
+        "max_side": ai_settings.get("max_side", 1024),
+        "auto_recognize": bool(ai_settings.get("auto_recognize", True)),
+    })
     return {
         "app": {"name": "光屿", "en": "Photo Harbor", "version": VERSION},
         "ai": ai_status,
@@ -1202,8 +1235,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/settings":
                 data = self._body()
-                allowed = {"host", "model", "timeout", "max_tags", "max_side", "provider"}
+                allowed = {"host", "model", "timeout", "max_tags", "max_side", "provider", "auto_recognize"}
                 patch = {key: data[key] for key in allowed if key in data}
+                if "auto_recognize" in patch:
+                    raw = patch["auto_recognize"]
+                    patch["auto_recognize"] = (
+                        raw if isinstance(raw, bool)
+                        else str(raw).strip().lower() in ("1", "true", "yes", "on")
+                    )
                 if "timeout" in patch:
                     patch["timeout"] = max(10, min(600, int(patch["timeout"] or 180)))
                 if "max_tags" in patch:

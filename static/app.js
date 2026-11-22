@@ -1551,6 +1551,7 @@ function scanProgressHtml(status) {
         <div class="progress-stat"><b id="scanErrors">${status.errors || 0}</b><span>错误</span></div>
       </div>
       ${status.unsupported ? `<div class="input-hint">另有 ${status.unsupported} 个 HEIC / AVIF 文件暂不支持，已跳过。</div>` : ''}
+      ${status.ai_started ? `<div class="input-hint">扫描后已自动开始 AI 识别 ${status.ai_started} 张照片。</div>` : ''}
       ${errors.length ? `<div class="scan-errors">${errors.map(escapeHtml).join('<br>')}</div>` : ''}
     </div>`;
 }
@@ -1581,6 +1582,12 @@ function startScanPolling() {
           state.scanWasRunning = false;
           toast(status.message || scanStatusText(status) || '扫描结束', status.phase === 'error' ? 'error' : 'success');
           await refreshAll({ keepScroll: true });
+          if (status.ai_started > 0 && !state.aiTimer) {
+            try {
+              const job = await api('/api/ai/job');
+              if (job?.running) openAIProgressModal(job, `扫描后自动识别 ${status.ai_started} 张`);
+            } catch (_) { /* 自动识别进度拉取失败不影响扫描结果 */ }
+          }
           const modal = $('[data-scan-modal]');
           if (modal && status.phase === 'done') {
             const done = $('#scanDone', modal);
@@ -1639,7 +1646,9 @@ function openAISettingsModal() {
     title: 'AI 识别设置',
     subtitle: '本地视觉模型 · 照片只在本机处理，不会上传',
     body: `
-      <p class="modal-note-text">光屿通过本机 <b>Ollama</b> 调用视觉模型识别画面内容。请先安装 Ollama 并下载模型（例如 <code>ollama pull qwen3-vl:4b-instruct</code>），识别完全是手动触发。</p>
+      <p class="modal-note-text">光屿通过本机 <b>Ollama</b> 调用视觉模型识别画面内容。请先安装 Ollama 并下载模型（例如 <code>ollama pull qwen3-vl:4b-instruct</code>）。照片只在本机处理。</p>
+      <div class="modal-note">${icon('info')}<span>扫描导入后会<b>自动识别新照片</b>；识别成功会用 AI 标签<b>替换</b>文件名/画面启发式标签（例如把猫误判成「人像」），手动标签与文件夹标签始终保留。已有照片可全选后手动识别一次。</span></div>
+      <label class="modal-toggle"><input type="checkbox" id="aiAutoRecognize" ${ai.auto_recognize !== false ? 'checked' : ''}><span>扫描导入后自动识别新照片</span></label>
       <label class="modal-label">服务状态</label>
       <div class="ai-status ${ai.online ? (ai.model_ready ? 'ready' : 'warn') : 'off'}" id="aiStatusBox">
         ${ai.online
@@ -1652,9 +1661,11 @@ function openAISettingsModal() {
       <label class="modal-label">模型名称</label>
       <input class="modal-input" id="aiModel" value="${escapeHtml(ai.model || 'qwen3-vl:4b-instruct')}" placeholder="qwen3-vl:4b-instruct">
       <label class="modal-label">每张最多标签数（1–10）</label>
-      <input class="modal-input" id="aiMaxTags" type="number" min="1" max="10" value="${ai.max_tags || 5}">
+      <input class="modal-input" id="aiMaxTags" type="number" min="1" max="10" value="${Number(ai.max_tags) || 5}">
       <label class="modal-label">单张超时秒数（10–600）</label>
-      <input class="modal-input" id="aiTimeout" type="number" min="10" max="600" value="${ai.timeout || 180}">
+      <input class="modal-input" id="aiTimeout" type="number" min="10" max="600" value="${Number(ai.timeout) || 180}">
+      <label class="modal-label">送入模型的最大边长（256–1536，越大越精细也越慢）</label>
+      <input class="modal-input" id="aiMaxSide" type="number" min="256" max="1536" value="${Number(ai.max_side) || 1024}">
       <div class="form-error" id="aiSettingsError" hidden></div>`,
     footer: `
       <button class="btn btn-ghost" id="aiTestBtn">测试连接</button>
@@ -1668,6 +1679,8 @@ function openAISettingsModal() {
         model: $('#aiModel', modal).value.trim() || 'qwen3-vl:4b-instruct',
         max_tags: Number($('#aiMaxTags', modal).value) || 5,
         timeout: Number($('#aiTimeout', modal).value) || 180,
+        max_side: Number($('#aiMaxSide', modal).value) || 1024,
+        auto_recognize: $('#aiAutoRecognize', modal).checked,
       });
       $('#aiTestBtn', modal).addEventListener('click', async () => {
         error.hidden = true;
@@ -1735,7 +1748,7 @@ async function openAIRecognizeModal(folderId = null, explicitIds = null) {
     subtitle: `范围：${label} · 共 ${ids.length} 张`,
     body: `
       <p class="modal-note-text">将用本机视觉模型 <b>${escapeHtml(ai.model || '')}</b> 逐张识别画面，生成带「AI 识别」来源的关键词。${icon('shield')} 照片不会离开这台电脑。</p>
-      <div class="modal-note">${icon('info')}<span>识别是<b>手动</b>的：不会在扫描时自动运行。已有的手动关键词不会被覆盖；AI 关键词可随时删除。识别较慢，请耐心等待进度完成。</span></div>`,
+      <div class="modal-note">${icon('info')}<span>识别成功后会<b>替换</b>文件名/画面自动生成的关键词（如误判的「人像」），手动标签与文件夹标签不会被覆盖。识别较慢，请耐心等待进度完成。</span></div>`,
     footer: `
       <button class="btn btn-ghost" data-modal-close>取消</button>
       <button class="btn btn-primary" id="aiStartBtn">${icon('sparkles')} 开始识别</button>`,

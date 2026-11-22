@@ -14,6 +14,8 @@ DEFAULTS: dict[str, Any] = {
         "max_tags": 5,
         # 提高输入分辨率，保留人脸/食物细节，显著改善人物与美食的判定
         "max_side": 1024,
+        # 扫描导入后自动识别新照片（需 Ollama 在线且模型就绪，否则安全跳过）
+        "auto_recognize": True,
     }
 }
 

@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .db import connect, local_stamp
 from .folder_places import match_place, rules_for_folder
@@ -29,10 +29,13 @@ class ScanBusy(Exception):
 
 
 class Scanner:
-    def __init__(self, db_path: Path, data_dir: Path, thumbs_dir: Path) -> None:
+    def __init__(self, db_path: Path, data_dir: Path, thumbs_dir: Path,
+                 on_scan_complete: Callable[[list[int]], dict[str, Any] | None] | None = None) -> None:
         self.db_path = db_path
         self.data_dir = data_dir
         self.thumbs_dir = thumbs_dir
+        # 扫描结束后由应用层决定是否对新照片启动 AI 识别；扫描器本身不依赖视觉模型
+        self._on_scan_complete = on_scan_complete
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
@@ -58,6 +61,7 @@ class Scanner:
             "finished_at": None,
             "elapsed": 0,
             "message": "",
+            "ai_started": 0,
             "error_samples": [],
         }
 
@@ -112,10 +116,11 @@ class Scanner:
                           finished_at=local_stamp(), elapsed=round(time.monotonic() - self._started_monotonic, 1))
                 return
 
+            ai_candidates: list[int] = []
             for index, folder in enumerate(folders):
                 if self._cancel.is_set():
                     break
-                self._scan_folder(conn, folder, index, len(folders))
+                ai_candidates.extend(self._scan_folder(conn, folder, index, len(folders)))
 
             if not self._cancel.is_set():
                 self._set(phase="grouping", message="正在整理同组素材…")
@@ -127,17 +132,32 @@ class Scanner:
                             list(self._status.get("error_samples") or []) + [f"同组整理失败：{exc}"]
                         )[:12]
 
+            # 扫描成功后按设置自动识别新照片；回调里做 Ollama 可用性检查，
+            # 失败只影响 AI 自动识别，不改变本次扫描结果。
+            auto_info: dict[str, Any] = {}
+            if not self._cancel.is_set() and ai_candidates and self._on_scan_complete:
+                try:
+                    auto_info = self._on_scan_complete(list(dict.fromkeys(ai_candidates))) or {}
+                except Exception as exc:
+                    auto_info = {"note": f"自动识别启动失败：{exc}"}
+
             elapsed = round(time.monotonic() - self._started_monotonic, 1)
             if self._cancel.is_set():
                 self._set(running=False, phase="cancelled", message="扫描已停止",
                           finished_at=local_stamp(), elapsed=elapsed)
             else:
+                auto_note = ""
+                if auto_info.get("started"):
+                    auto_note = f"；已自动开始 AI 识别 {auto_info['started']} 张"
+                elif auto_info.get("note"):
+                    auto_note = f"；{auto_info['note']}"
                 with self._lock:
                     summary = (
                         f"完成：新增 {self._status['added']}，更新 {self._status['updated']}，"
-                        f"跳过 {self._status['skipped']}，错误 {self._status['errors']}"
+                        f"跳过 {self._status['skipped']}，错误 {self._status['errors']}{auto_note}"
                     )
                 self._set(running=False, phase="done", message=summary,
+                          ai_started=int(auto_info.get("started") or 0),
                           finished_at=local_stamp(), elapsed=elapsed)
         except Exception as exc:  # 保证 UI 不会永远转圈
             self._set(running=False, phase="error", message=f"扫描失败：{exc}",
@@ -173,7 +193,8 @@ class Scanner:
                 break
         return files, unsupported
 
-    def _scan_folder(self, conn: sqlite3.Connection, folder: sqlite3.Row, index: int, total_folders: int) -> None:
+    def _scan_folder(self, conn: sqlite3.Connection, folder: sqlite3.Row,
+                     index: int, total_folders: int) -> list[int]:
         folder_id = int(folder["id"])
         folder_path = Path(folder["path"])
         folder_label = folder["name"]
@@ -182,7 +203,7 @@ class Scanner:
 
         if not folder_path.is_dir():
             self._set(folder=folder_label, message=f"文件夹不存在：{folder_path}")
-            return
+            return []
 
         self._set(phase="discovering", folder=folder_label, message="正在查找照片…", current="")
         files, unsupported = self._discover(folder_path)
@@ -198,6 +219,7 @@ class Scanner:
         place_rules = rules_for_folder(conn, folder_id)
 
         pending: list[Path] = []
+        photo_ids: list[int] = []  # 本次新增/更新的照片，供扫描后自动 AI 识别使用
         unchanged = 0
         for path in files:
             row = existing.get(str(path))
@@ -265,6 +287,7 @@ class Scanner:
                         photo_id = self._insert_photo(conn, folder_id, rel_path, data)
                         added += 1
                     seen_ids.add(photo_id)
+                    photo_ids.append(photo_id)
                     self._write_auto_tags(conn, photo_id, folder_id, path.name, rel_path, data)
                     self._assign_photo_place(conn, photo_id, data, rel_path, place_rules)
                     conn.commit()
@@ -312,6 +335,7 @@ class Scanner:
         )
         conn.commit()
         self._set(missing=missing, skipped=skipped, message=f"{folder_label} 扫描完成")
+        return photo_ids
 
     def _photo_columns(self) -> list[str]:
         return [
