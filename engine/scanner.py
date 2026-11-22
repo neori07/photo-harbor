@@ -207,7 +207,9 @@ class Scanner:
 
         self._set(phase="discovering", folder=folder_label, message="正在查找照片…", current="")
         files, unsupported = self._discover(folder_path)
-        total = len(files)
+        with self._lock:
+            total = int(self._status["total"]) + len(files)
+            unsupported += int(self._status["unsupported"])
         self._set(phase="scanning", total=total, unsupported=unsupported,
                   message=f"找到 {total} 张照片" + (f"，跳过 {unsupported} 个 HEIC/AVIF" if unsupported else ""))
 
@@ -242,11 +244,17 @@ class Scanner:
             pending.append(path)
         conn.commit()
 
-        processed = unchanged
-        skipped = unchanged
-        added = updated = errors = 0
-        error_samples: list[str] = []
-        self._set(processed=processed, skipped=skipped, added=0, updated=0, errors=0,
+        # 一次扫描可能包含多个文件夹（例如按子文件夹拆分导入），计数要累加而不是重置
+        with self._lock:
+            processed = int(self._status["processed"]) + unchanged
+            skipped = int(self._status["skipped"]) + unchanged
+            added = int(self._status["added"])
+            updated = int(self._status["updated"])
+            errors = int(self._status["errors"])
+            missing_total = int(self._status["missing"])
+            error_samples = list(self._status.get("error_samples") or [])
+        self._set(processed=processed, skipped=skipped, added=added, updated=updated,
+                  errors=errors, error_samples=error_samples,
                   message=f"读取照片信息 · {processed}/{total}")
 
         max_workers = min(8, max(2, (os.cpu_count() or 4)))
@@ -334,7 +342,8 @@ class Scanner:
             (local_stamp(), photo_count, folder_id),
         )
         conn.commit()
-        self._set(missing=missing, skipped=skipped, message=f"{folder_label} 扫描完成")
+        self._set(missing=missing_total + missing, skipped=skipped,
+                  message=f"{folder_label} 扫描完成")
         return photo_ids
 
     def _photo_columns(self) -> list[str]:

@@ -34,6 +34,7 @@ const state = {
   currentIndex: -1,
   lastClickedIndex: -1,
   expandedYears: new Set(),
+  tagsExpanded: false,
   size: localStorage.getItem('guangyu-size') || 'm',
   requestId: 0,
   scanTimer: null,
@@ -713,11 +714,16 @@ function renderTags() {
     els.tagsList.innerHTML = '<div class="timeline-empty">扫描后自动提取关键词</div>';
     return;
   }
-  els.tagsList.innerHTML = tags.slice(0, 16).map((tag) => `
+  const limit = 16;
+  const expanded = state.tagsExpanded;
+  const visible = expanded ? tags : tags.slice(0, limit);
+  els.tagsList.innerHTML = visible.map((tag) => `
     <button class="tag-pill ${state.filters.tag === tag.name ? 'active' : ''}" data-tag="${escapeHtml(tag.name)}" title="${tag.count} 张照片">
       <i style="background:${escapeHtml(tag.color || '#8b939f')}"></i>
       ${escapeHtml(tag.name)}<b>${tag.count}</b>
-    </button>`).join('') + (tags.length > 16 ? `<button class="tag-more" data-manage-tags>+${tags.length - 16} 个</button>` : '');
+    </button>`).join('') + (tags.length > limit
+      ? `<button class="tag-more ${expanded ? 'expanded' : ''}" data-tag-more>${expanded ? '收起 ↑' : `+${tags.length - limit} 个 ↓`}</button>`
+      : '');
 }
 
 function renderHero() {
@@ -1435,7 +1441,8 @@ function openScanModal() {
         error.hidden = true;
         try {
           const folder = await api('/api/folders', { method: 'POST', body: { path } });
-          const status = await api('/api/scan', { method: 'POST', body: { folder_ids: [folder.id] } });
+          const ids = folder.ids || [folder.id];
+          const status = await api('/api/scan', { method: 'POST', body: { folder_ids: ids } });
           state.scanWasRunning = true;
           openScanProgress(status);
           startScanPolling();
@@ -1609,7 +1616,8 @@ async function loadDemo() {
   if (!state.meta?.demo_path) return;
   try {
     const folder = await api('/api/folders', { method: 'POST', body: { path: state.meta.demo_path } });
-    const status = await api('/api/scan', { method: 'POST', body: { folder_ids: [folder.id] } });
+    const ids = folder.ids || [folder.id];
+    const status = await api('/api/scan', { method: 'POST', body: { folder_ids: ids } });
     state.scanWasRunning = true;
     openScanProgress(status);
     startScanPolling();
@@ -2614,7 +2622,11 @@ function bindEvents() {
     if (button) setFilter('place_id', button.dataset.placeId);
   });
   els.tagsList.addEventListener('click', (event) => {
-    if (event.target.closest('[data-manage-tags]')) { openTagManager(); return; }
+    if (event.target.closest('[data-tag-more]')) {
+      state.tagsExpanded = !state.tagsExpanded;
+      renderTags();
+      return;
+    }
     const button = event.target.closest('[data-tag]');
     if (button) setFilter('tag', button.dataset.tag);
   });

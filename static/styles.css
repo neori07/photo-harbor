@@ -293,7 +293,7 @@ svg { display: block; }
 .tag-pill b { color: var(--dim); font-size: 9.5px; font-weight: 500; }
 .tag-pill.active b { color: var(--accent); }
 .tag-more { color: var(--dim); font-size: 10.5px; padding: 5px 3px; border: 0; background: none; }
-.tag-more:hover { color: var(--accent); }
+.tag-more:hover, .tag-more.expanded { color: var(--accent); }
 
 .sidebar-foot { flex: 0 0 auto; display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 4px; padding: 10px 12px; border-top: 1px solid var(--line-soft); background: rgba(11, 13, 16, .5); }
 .foot-btn { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 3px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); font-size: 9.5px; }

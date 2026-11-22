@@ -33,7 +33,7 @@ from engine.groups import update_content_groups
 from engine.keywords import normalize_tag, prune_artifact_tags
 from engine.metadata import IMAGE_EXTENSIONS
 from engine.places import consolidate_nearby_places, create_place, migrate_auto_place_names
-from engine.scanner import ScanBusy, Scanner
+from engine.scanner import SKIP_DIRS, ScanBusy, Scanner
 from engine.settings import load_settings, save_settings
 from engine.tags import attach_tag, upsert_tag
 from engine.vision_model import check_service, model_available
@@ -643,8 +643,11 @@ def normalize_folder_path(raw: str) -> Path:
     return path
 
 
-def check_folder_overlap(conn, path: Path, exclude_id: int | None = None) -> None:
-    for row in conn.execute("SELECT id, path FROM folders").fetchall():
+def check_folder_overlap(conn, path: Path, exclude_id: int | None = None,
+                         rows: list | None = None) -> None:
+    if rows is None:
+        rows = conn.execute("SELECT id, path FROM folders").fetchall()
+    for row in rows:
         if exclude_id is not None and int(row["id"]) == exclude_id:
             continue
         existing = Path(row["path"]).resolve()
@@ -657,27 +660,106 @@ def check_folder_overlap(conn, path: Path, exclude_id: int | None = None) -> Non
             continue
 
 
+def _folder_has_images(path: Path) -> bool:
+    """目录（含下级）里是否有受支持的图片。"""
+    for root, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in SKIP_DIRS]
+        if any(os.path.splitext(name)[1].lower() in IMAGE_EXTENSIONS for name in names):
+            return True
+    return False
+
+
+def split_folder_targets(path: Path) -> list[Path]:
+    """含多个照片子文件夹的总文件夹，按一级子文件夹拆成多个照片库条目。
+
+    根目录本身也有照片时额外保留根目录条目，避免这部分照片无法被扫描。
+    """
+    try:
+        entries = sorted(path.iterdir(), key=lambda item: item.name.casefold())
+    except OSError:
+        return [path]
+    children: list[Path] = []
+    for entry in entries:
+        if (not entry.is_dir() or entry.name.startswith(".")
+                or entry.name.casefold() in SKIP_DIRS):
+            continue
+        if _folder_has_images(entry):
+            children.append(entry.resolve())
+    if not children:
+        return [path]
+    has_root_photos = any(
+        item.is_file() and os.path.splitext(item.name)[1].lower() in IMAGE_EXTENSIONS
+        for item in entries
+    )
+    return ([path, *children] if has_root_photos else children)
+
+
 def add_folder(ctx: AppContext, raw_path: str) -> dict[str, Any]:
     path = normalize_folder_path(raw_path)
+    targets = split_folder_targets(path)
     conn = ctx.conn()
+
+    def folder_info(row, reused: bool) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]), "path": row["path"], "name": row["name"],
+            "photo_count": int(row["photo_count"] or 0), "reused": reused,
+        }
+
+    def result(folders: list[dict[str, Any]]) -> dict[str, Any]:
+        # id/path/name 保留旧格式，前端逐文件夹调用仍兼容；ids 供一次扫描全部子文件夹
+        first = folders[0]
+        return {
+            **first,
+            "ids": [item["id"] for item in folders],
+            "folders": folders,
+            "expanded": len(folders) > 1,
+        }
+
     try:
-        for row in conn.execute("SELECT * FROM folders").fetchall():
+        rows = conn.execute("SELECT * FROM folders").fetchall()
+
+        def same(row, target: Path) -> bool:
             try:
-                if Path(row["path"]).resolve() == path:
-                    return {
-                        "id": int(row["id"]), "path": row["path"], "name": row["name"],
-                        "photo_count": int(row["photo_count"] or 0), "reused": True,
-                    }
+                return Path(row["path"]).resolve() == target
             except OSError:
+                return False
+
+        # 之前已经把这个总文件夹的子目录逐个导入过：再次选择总文件夹时直接复用
+        if not any(same(row, path) for row in rows) and any(
+            Path(row["path"]).resolve().is_relative_to(path) for row in rows
+        ):
+            matched: list = []
+            for target in targets:
+                row = next((r for r in rows if same(r, target)), None)
+                if row is None:
+                    break
+                matched.append(row)
+            else:
+                return result([folder_info(row, True) for row in matched])
+
+        folders: list[dict[str, Any]] = []
+        new_targets: list[Path] = []
+        for target in targets:
+            exact = next((row for row in rows if same(row, target)), None)
+            if exact is not None:
+                folders.append(folder_info(exact, True))
                 continue
-        check_folder_overlap(conn, path)
-        name = path.name or str(path)
-        cur = conn.execute(
-            "INSERT INTO folders (path, name, added_at) VALUES (?,?,?)",
-            (str(path), name, local_stamp()),
-        )
+            check_folder_overlap(conn, target, rows=rows)
+            new_targets.append(target)
+        for target in new_targets:
+            name = target.name or str(target)
+            cur = conn.execute(
+                "INSERT INTO folders (path, name, added_at) VALUES (?,?,?)",
+                (str(target), name, local_stamp()),
+            )
+            folders.append({
+                "id": int(cur.lastrowid), "path": str(target), "name": name,
+                "photo_count": 0, "reused": False,
+            })
+        order = {target: index for index, target in enumerate(targets)}
+        folders.sort(key=lambda item: order.get(Path(item["path"]).resolve(), 999))
         conn.commit()
-        return {"id": int(cur.lastrowid), "path": str(path), "name": name, "photo_count": 0}
+        return result(folders)
     finally:
         conn.close()
 
