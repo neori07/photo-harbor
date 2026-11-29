@@ -44,6 +44,25 @@ DEMO_DIR = APP_DIR / "demo_photos"
 VERSION = "1.0.0"
 
 
+def default_data_dir() -> Path:
+    """数据目录：开发时跟随源码；打包成 exe 后默认放在 exe 旁，不可写则退到 LOCALAPPDATA。"""
+    if not getattr(sys, "frozen", False):
+        return APP_DIR / "data"
+
+    portable = Path(sys.executable).resolve().parent / "data"
+    try:
+        portable.mkdir(parents=True, exist_ok=True)
+        probe = portable / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return portable
+    except OSError:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        fallback = Path(base) / "PhotoHarbor" / "data"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
 class ApiError(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
@@ -1820,18 +1839,23 @@ def find_port(preferred: int) -> int:
     raise SystemExit("找不到可用端口，请用 --port 指定")
 
 
+def create_server(data_dir: Path | str | None = None, port: int = 0) -> tuple[PhotoServer, AppContext, int]:
+    """创建本地服务与上下文，供命令行与桌面入口共用。"""
+    ctx = AppContext(Path(data_dir).resolve() if data_dir else default_data_dir())
+    actual_port = find_port(port)
+    server = PhotoServer(("127.0.0.1", actual_port), Handler)
+    server.app_ctx = ctx  # type: ignore[attr-defined]
+    return server, ctx, server.server_address[1]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="光屿 · 本地照片库")
     parser.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
-    parser.add_argument("--data-dir", default=str(APP_DIR / "data"), help="数据目录")
+    parser.add_argument("--data-dir", default=str(default_data_dir()), help="数据目录")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
-    ctx = AppContext(Path(args.data_dir))
-    port = find_port(args.port)
-    server = PhotoServer(("127.0.0.1", port), Handler)
-    server.app_ctx = ctx  # type: ignore[attr-defined]
-    actual_port = server.server_address[1]
+    server, ctx, actual_port = create_server(args.data_dir, args.port)
     url = f"http://127.0.0.1:{actual_port}/"
 
     print("")

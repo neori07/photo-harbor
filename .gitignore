@@ -1,6 +1,7 @@
 data/
 __pycache__/
 engine/__pycache__/
+build/
 *.pyc
 qa/
 .DS_Store

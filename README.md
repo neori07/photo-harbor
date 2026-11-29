@@ -2,7 +2,7 @@
 
 一个**完全离线**的本地照片素材库。它会扫描你电脑上的照片文件夹，按**拍摄时间、GPS 地点、内容关键词**建立索引；你可以手动补充关键词、给地点命名、批量标记，然后用搜索和时间线快速找到素材。
 
-照片不会被移动、改名或上传。所有索引、缩略图和标签都保存在应用自己的 `data/` 目录里。
+照片不会被移动、改名或上传。所有索引、缩略图和标签都保存在应用自己的 `data/` 目录里。提供 **Windows 单文件桌面版**（`dist/光屿.exe`，双击即是独立窗口），也保留脚本/命令行启动方式。
 
 ![照片库主界面](docs/library.jpg)
 
@@ -28,7 +28,18 @@
 
 ## 快速开始（Windows）
 
-### 方式一：双击启动
+### 方式一：桌面应用（推荐）
+
+1. 双击仓库里的 **`dist/光屿.exe`**。会自动在本机启动服务并打开独立应用窗口（不需要浏览器、不需要 Python）。
+2. 数据默认保存在 **exe 同级的 `data/`**；如果 exe 放在只读目录（如 `Program Files`），会自动改用 `%LOCALAPPDATA%\PhotoHarbor\data\`。
+3. 点击右上角「添加文件夹」，选择照片目录，开始扫描。若选的是**含多个照片子文件夹的总文件夹**，会自动按一级子文件夹拆成多个照片库条目（如 `20260527`、`20260530`），一次扫描全部；根目录本身也有照片时会额外保留一个根目录条目。
+4. 想先体验，可以在欢迎页点击「先看看示例」。
+
+**关闭应用窗口即退出**，不需要在任务管理器里结束进程。窗口打开时会在数据目录写一个 `desktop-url.txt` 记录本机地址，退出后自动删除。
+
+> 需要重新打包时，双击 `build_desktop.bat`：它会安装 `requirements-desktop.txt` 里的依赖，并重新生成 `dist/光屿.exe`。日常使用不需要这一步。
+
+### 方式二：脚本启动（不打包）
 
 1. 双击 **`启动光屿.bat`**（或 `start.bat`）。
 2. 浏览器会自动打开 `http://127.0.0.1:8765/`。
@@ -37,7 +48,7 @@
 
 关闭启动窗口（或按 `Ctrl+C`）即可停止服务。
 
-### 方式二：命令行
+### 方式三：命令行
 
 ```bat
 cd photo-harbor
@@ -56,12 +67,12 @@ py -3 app.py --data-dir D:\PhotoHarborData
 
 ### 环境要求
 
-- Windows 10 / 11（启动脚本为 Windows 编写；核心服务是 Python 标准库，理论上可跨平台运行）。
-- Python 3.10+。
-- [Pillow](https://python-pillow.org/) 与 NumPy（`requirements.txt` 中已列出）。
+- Windows 10 / 11。桌面版需要系统自带 **Microsoft Edge WebView2 运行时**（Win10/11 一般已内置；缺失时安装微软的 WebView2 Evergreen Runtime 即可）。
+- **桌面版 exe 无需安装 Python**；只有脚本 / 命令行方式才需要 Python 3.10+。
+- [Pillow](https://python-pillow.org/) 与 NumPy（脚本方式需要，见 `requirements.txt`；exe 已内置）。
 - 基础功能（扫描、时间/地点/关键词、搜索、导出）不需要 Node.js、数据库服务或网络。
 - **可选 · AI 识别**：需要 [Ollama](https://ollama.com/) + 视觉模型 `qwen3-vl:4b-instruct`（约 3.3 GB）。不装也能正常使用其它所有功能，只是没有 AI 识别入口可用。有 NVIDIA 显卡（如 8GB 显存）会明显更快。
-- 请把整个 `photo-harbor/` 放在你有写权限的目录（例如“文档”或 D 盘），不要放在 `Program Files`，否则 `data/` 无法创建。
+- 脚本方式请把整个 `photo-harbor/` 放在你有写权限的目录（例如“文档”或 D 盘）。桌面版 exe 可放任意目录：若所在目录不可写，会自动把数据放到用户目录。
 
 ## 分类、同组与文件夹关键词是怎么工作的
 
@@ -265,6 +276,12 @@ py -3 app.py --data-dir D:\PhotoHarborData
 ```text
 photo-harbor/
 ├─ app.py                  # HTTP 服务、API、导出、启动入口
+├─ desktop.py              # Windows 桌面版入口（本地服务 + 独立窗口）
+├─ desktop.spec            # PyInstaller 单文件打包配置
+├─ build_desktop.bat       # 一键重新打包 exe
+├─ requirements-desktop.txt# 桌面版打包依赖
+├─ assets/                 # 应用图标
+├─ dist/光屿.exe           # 桌面版成品（双击即用）
 ├─ engine/
 │  ├─ db.py                # SQLite 表结构与连接
 │  ├─ scanner.py           # 增量扫描、缩略图、自动标签、地点归属
@@ -346,13 +363,19 @@ EXIF 可能缺失或被相机写错。打开详情，在「拍摄时间」里修
 安装 `pillow-heif` 并在 `engine/metadata.py` 里注册解码器即可；本版本为了零额外依赖没有内置。
 
 **端口被占用？**
-用 `py -3 app.py --port 9001`，或关闭占用 8765 的程序。启动脚本会把参数原样传给 `app.py`。
+桌面版自动选择空闲端口，不会和 8765 冲突。脚本 / 命令行方式可用 `py -3 app.py --port 9001`，或关闭占用 8765 的程序；启动脚本会把参数原样传给 `app.py`。
 
 **数据会丢吗？**
 标签在 `data/photos.db`，备份这个目录即可。照片本身不会被动。清空 `data/` 会丢失标签和缩略图，但不会删除原图。
 
 **为什么是浏览器界面？**
-省去安装桌面框架的麻烦，Windows / macOS / Linux 都能用同一个界面；服务只在本机，关闭终端即可完全停止。
+桌面版（`dist/光屿.exe`）已经是独立窗口，不需要浏览器；内部仍用本地 Web 服务 + WebView2 渲染，所以界面和脚本版完全一致。保留浏览器方式，是为了跨平台（macOS / Linux）和免打包调试：服务只监听 `127.0.0.1`，关闭终端即可完全停止。
+
+**桌面版的数据放在哪？怎么备份？**
+默认在 exe 同级的 `data/`（若不可写则在 `%LOCALAPPDATA%\PhotoHarbor\data\`）。备份这个文件夹即可，原照片不会被动。换新版 exe 时把它放在同一个目录，标签和缩略图会直接沿用。
+
+**桌面版打不开 / 提示缺少 WebView2？**
+桌面窗口依赖 Microsoft Edge WebView2 运行时，Windows 11/10 一般已内置。若确实缺失，安装微软官方的 WebView2 Evergreen Runtime 后重试。也可能是杀毒软件拦截了新生成的 exe，加入白名单即可。
 
 ## 自定义
 

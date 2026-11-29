@@ -1,0 +1,4 @@
+-r requirements.txt
+pyinstaller>=6.0
+pywebview>=6.0
+pythonnet>=3.0
