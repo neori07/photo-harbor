@@ -8,8 +8,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import mimetypes
 import os
@@ -943,57 +941,6 @@ def remove_folder(ctx: AppContext, folder_id: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 导出
-# ---------------------------------------------------------------------------
-
-def export_rows(conn, params: dict[str, Any]) -> list[dict[str, Any]]:
-    where, args, order = build_filters(params)
-    rows = conn.execute(
-        PHOTO_SELECT + f" WHERE {where} ORDER BY {order} LIMIT 200000", args
-    ).fetchall()
-    tag_map = _tags_for_photos(conn, [int(r["id"]) for r in rows])
-    result = []
-    for row in rows:
-        try:
-            ai_data = json.loads(row["ai_json"] or "{}") or {}
-        except (TypeError, ValueError):
-            ai_data = {}
-        ai_desc = str(ai_data.get("description") or "") if isinstance(ai_data, dict) else ""
-        ai_category = str(ai_data.get("category") or "") if isinstance(ai_data, dict) else ""
-        result.append({
-            "id": int(row["id"]),
-            "filename": row["filename"],
-            "path": row["path"],
-            "rel_path": row["rel_path"],
-            "taken_at": row["taken_at"],
-            "taken_source": row["taken_source"],
-            "place": row["place_name"] or "",
-            "tags": "；".join(t["name"] for t in tag_map.get(int(row["id"]), [])),
-            "manual_tags": "；".join(
-                t["name"] for t in tag_map.get(int(row["id"]), []) if t["source"] == "manual"
-            ),
-            "ai_tags": "；".join(
-                t["name"] for t in tag_map.get(int(row["id"]), []) if t["source"] == "ai"
-            ),
-            "ai_description": ai_desc,
-            "ai_category": ai_category,
-            "camera": row["camera_model"] or row["camera_make"] or "",
-            "lens": row["lens"] or "",
-            "width": row["width"],
-            "height": row["height"],
-            "size": row["size"],
-            "favorite": int(row["favorite"] or 0),
-            "rating": int(row["rating"] or 0),
-            "note": row["note"] or "",
-            "gps_lat": row["gps_lat"],
-            "gps_lon": row["gps_lon"],
-            "group_id": row["content_group_id"],
-            "group_count": row["group_count"] or 1,
-        })
-    return result
-
-
-# ---------------------------------------------------------------------------
 # HTTP handler
 # ---------------------------------------------------------------------------
 
@@ -1209,9 +1156,6 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 self._serve_photo(int(match.group(1)))
                 return
-            if path == "/api/export":
-                self._export()
-                return
             self._error("Not found", 404)
         except ApiError as exc:
             self._error(exc.message, exc.status)
@@ -1248,38 +1192,6 @@ class Handler(BaseHTTPRequestHandler):
             "page_size": page_size,
             "has_more": page * page_size < total,
         })
-
-    def _export(self) -> None:
-        params = self._params()
-        fmt = str(params.get("format") or "csv").lower()
-        conn = self.ctx.conn()
-        try:
-            rows = export_rows(conn, params)
-        finally:
-            conn.close()
-        if fmt == "json":
-            body = json.dumps(rows, ensure_ascii=False, indent=2).encode("utf-8")
-            self._send_bytes(
-                body, "application/json; charset=utf-8", cache="no-store",
-                extra={"Content-Disposition": 'attachment; filename="guangyu-export.json"'},
-            )
-            return
-        output = io.StringIO()
-        output.write("\ufeff")
-        fields = [
-            "filename", "path", "rel_path", "taken_at", "taken_source", "place", "tags",
-            "manual_tags", "ai_tags", "ai_category", "ai_description",
-            "camera", "lens", "width", "height", "size", "favorite",
-            "rating", "note", "gps_lat", "gps_lon", "group_id", "group_count",
-        ]
-        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-        body = output.getvalue().encode("utf-8")
-        self._send_bytes(
-            body, "text/csv; charset=utf-8", cache="no-store",
-            extra={"Content-Disposition": 'attachment; filename="guangyu-export.csv"'},
-        )
 
     # -- POST ------------------------------------------------------------
     def do_POST(self) -> None:

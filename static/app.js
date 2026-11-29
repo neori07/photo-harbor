@@ -53,7 +53,7 @@ function cacheEls() {
     'addFolderBtn', 'addFolderMini', 'helpBtn', 'scanPill', 'scanPillText',
     'folderList', 'quickFilters', 'quickAll', 'quickUntagged', 'quickFav', 'quickNoPlace',
     'timeline', 'placesList', 'tagsList', 'manageTagsLink', 'managePlacesLink',
-    'exportBtn', 'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn',
+    'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn',
     'viewTitle', 'viewSubtitle', 'heroStats', 'activeFilters', 'sortSelect',
     'sizeToggle', 'gallery', 'skeletonGallery', 'emptyState', 'loadMoreWrap',
     'loadMoreBtn', 'scrollSentinel', 'footStats', 'selectionBar', 'selectionCount',
@@ -2534,7 +2534,6 @@ function bindEvents() {
   els.tagManagerBtn.addEventListener('click', openTagManager);
   els.placeManagerBtn.addEventListener('click', openPlaceManager);
   els.aiSettingsBtn.addEventListener('click', openAISettingsModal);
-  els.exportBtn.addEventListener('click', exportCurrent);
   els.menuBtn.addEventListener('click', openSidebar);
   els.sidebarScrim.addEventListener('click', closeSidebar);
   els.scanPill.addEventListener('click', () => openScanProgress(state.meta?.scan || {}));
@@ -2752,15 +2751,4 @@ function handleGlobalKeydown(event) {
     event.preventDefault();
     setCurrentFavorite();
   }
-}
-
-function exportCurrent() {
-  if (!state.total) {
-    toast('当前筛选下没有可导出的照片');
-    return;
-  }
-  const query = buildQuery(false);
-  query.set('format', 'csv');
-  window.location.href = `/api/export?${query.toString()}`;
-  toast('正在导出 CSV 清单…', 'success');
 }
