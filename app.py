@@ -1424,6 +1424,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(_set_folder_place_handler(self.ctx, folder_id, data))
 
     def _pick_folder(self) -> str:
+        if getattr(sys, "frozen", False):
+            # 打包后 sys.executable 是应用自身，而不是 Python 解释器；系统选择框走桌面窗口 API
+            raise ApiError("桌面版请使用「浏览…」按钮选择文件夹")
         code = r"""
 import tkinter as tk
 from tkinter import filedialog

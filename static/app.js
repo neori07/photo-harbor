@@ -1415,8 +1415,12 @@ function openScanModal() {
         button.disabled = true;
         button.innerHTML = '<span class="spinner"></span> 选择中…';
         try {
-          const data = await api('/api/pick-folder', { method: 'POST' });
-          if (data.path) {
+          const desktopApi = window.pywebview && window.pywebview.api;
+          const data = desktopApi && typeof desktopApi.pick_folder === 'function'
+            ? await desktopApi.pick_folder(input.value.trim())
+            : await api('/api/pick-folder', { method: 'POST' });
+          if (data && data.ok === false) throw new Error(data.error || '无法打开文件夹选择框');
+          if (data && data.path) {
             input.value = data.path;
             input.focus();
           }

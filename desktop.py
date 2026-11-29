@@ -36,6 +36,38 @@ def show_fatal(message: str) -> None:
         print(message, file=sys.stderr)
 
 
+class DesktopApi:
+    """暴露给页面调用的桌面能力（页面里通过 window.pywebview.api 调用）。"""
+
+    def __init__(self) -> None:
+        # pywebview 会反射 js_api 的公开属性；窗口对象必须放在下划线私有属性里
+        self._window = None
+
+    def pick_folder(self, initial_dir: str = "") -> dict[str, object]:
+        if self._window is None:
+            return {"ok": False, "error": "窗口未就绪"}
+        start = ""
+        raw = str(initial_dir or "").strip()
+        if raw:
+            try:
+                candidate = Path(raw).expanduser()
+                if not candidate.is_dir():
+                    candidate = candidate.parent if candidate.parent.is_dir() else Path.home()
+                start = str(candidate)
+            except OSError:
+                start = ""
+        try:
+            selected = self._window.create_file_dialog(
+                webview.FileDialog.FOLDER, directory=start, allow_multiple=False
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if not selected:
+            return {"ok": True, "path": "", "cancelled": True}
+        path = selected[0] if isinstance(selected, (list, tuple)) else selected
+        return {"ok": True, "path": str(path)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="光屿桌面版")
     parser.add_argument("--data-dir", default=str(default_data_dir()), help="数据目录（默认 exe 同级 data）")
@@ -55,15 +87,18 @@ def main() -> None:
         except OSError:
             pass
         icon = resource_path("assets/icon.ico")
-        webview.create_window(
+        api = DesktopApi()
+        window = webview.create_window(
             APP_TITLE,
             url=url,
+            js_api=api,
             width=WINDOW_WIDTH,
             height=WINDOW_HEIGHT,
             min_size=(960, 640),
             background_color="#F6F7F9",
             text_select=True,
         )
+        api._window = window
         webview.start(debug=args.debug, icon=str(icon) if icon.is_file() else None)
     except Exception:
         detail = traceback.format_exc()
