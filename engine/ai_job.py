@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .db import connect
+from .raw import is_raw
 from .settings import load_settings
 from .tags import attach_tags
 from .vision_model import VisionError, recognize_image
@@ -23,9 +24,10 @@ class AIJobBusy(Exception):
 
 
 class AIJob:
-    def __init__(self, db_path: Path, settings_path: Path) -> None:
+    def __init__(self, db_path: Path, settings_path: Path, thumbs_dir: Path) -> None:
         self.db_path = db_path
         self.settings_path = settings_path
+        self.thumbs_dir = Path(thumbs_dir)
         self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
@@ -96,7 +98,7 @@ class AIJob:
                 if self._cancel.is_set():
                     break
                 row = conn.execute(
-                    "SELECT id, path, filename FROM photos WHERE id = ?", (photo_id,)
+                    "SELECT id, path, filename, thumb_name FROM photos WHERE id = ?", (photo_id,)
                 ).fetchone()
                 if not row:
                     processed += 1
@@ -109,9 +111,16 @@ class AIJob:
                     errors.append(f"{row['filename']}: 原文件已丢失")
                     processed += 1
                     continue
+                # RAW 原图几十 MB，Pillow 也解不开；改用扫描时生成的内嵌预览缩略图，
+                # 内容足够分类，速度和普通 JPEG 一致。普通图片仍读原图保持现有精度。
+                source = path
+                if is_raw(path) and row["thumb_name"]:
+                    thumb = self.thumbs_dir / row["thumb_name"]
+                    if thumb.is_file():
+                        source = thumb
                 try:
                     result = recognize_image(
-                        path, host=host, model=model, max_side=max_side,
+                        source, host=host, model=model, max_side=max_side,
                         max_tags=max_tags, timeout=timeout,
                     )
                     recognized += 1

@@ -555,7 +555,7 @@ function renderEmpty() {
           <div class="empty-feature">${icon('tag')}<b>关键词</b><span>文件名 + 画面线索 + 手动标签</span></div>
           <div class="empty-feature">${icon('shield')}<b>完全离线</b><span>不上传照片，不修改原文件</span></div>
         </div>
-        <div class="empty-tip">${icon('info')}<span>支持 JPG / PNG / WEBP / TIFF / GIF；HEIC 需要额外解码器。示例照片仅用于体验，可随时从左侧移除。</span></div>
+        <div class="empty-tip">${icon('info')}<span>支持 JPG / PNG / WEBP / TIFF / GIF，以及 CR2 / CR3 / NEF / ARW / DNG 等 RAW（读取内嵌预览，速度快）；HEIC 需要额外解码器。示例照片仅用于体验，可随时从左侧移除。</span></div>
       </div>`;
     const add = $('#emptyAdd');
     if (add) add.addEventListener('click', openScanModal);
@@ -1396,7 +1396,7 @@ function openScanModal() {
       </div>
       ${folders.length ? `<label class="modal-label">最近使用</label><div class="recent-list">${folders.map((folder) => `<button class="recent-item" data-scan-recent="${escapeHtml(folder.path)}">${icon('folder')}<span>${escapeHtml(folder.path)}</span></button>`).join('')}</div>` : ''}
       <div class="form-error" id="scanError" hidden></div>
-      <div class="modal-note">${icon('info')}<span>支持 JPG / JPEG / PNG / WEBP / BMP / TIFF / GIF。会自动递归子文件夹；含多个照片子文件夹的总文件夹会自动拆成多个库条目。<b>总文件夹和子文件夹可以同时添加</b>，同一张照片只归入路径最具体的那个，不会重复索引。若照片很多，扫描会花几分钟，期间可以继续浏览旧索引。</span></div>`,
+      <div class="modal-note">${icon('info')}<span>支持 JPG / JPEG / PNG / WEBP / BMP / TIFF / GIF，以及 CR2 / CR3 / NEF / ARW / DNG 等常见 RAW（只读取相机内嵌预览，扫描和识别速度接近普通 JPEG）。会自动递归子文件夹；含多个照片子文件夹的总文件夹会自动拆成多个库条目。<b>总文件夹和子文件夹可以同时添加</b>，同一张照片只归入路径最具体的那个，不会重复索引。若照片很多，扫描会花几分钟，期间可以继续浏览旧索引。</span></div>`,
     footer: `<button class="btn btn-ghost" data-modal-close>取消</button><button class="btn btn-primary" id="scanStart">开始扫描</button>`,
     onMount: (modal) => {
       const input = $('#scanPath', modal);

@@ -33,6 +33,7 @@ from engine.groups import update_content_groups
 from engine.keywords import normalize_tag, prune_artifact_tags
 from engine.metadata import IMAGE_EXTENSIONS
 from engine.places import consolidate_nearby_places, create_place, migrate_auto_place_names
+from engine.raw import is_raw
 from engine.scanner import SKIP_DIRS, ScanBusy, Scanner
 from engine.settings import load_settings, save_settings
 from engine.tags import attach_tag, upsert_tag
@@ -140,7 +141,7 @@ class AppContext:
             prune_artifact_tags(conn)
         finally:
             conn.close()
-        self.ai_job = AIJob(self.db_path, self.settings_path)
+        self.ai_job = AIJob(self.db_path, self.settings_path, self.thumbs_dir)
         self.scanner = Scanner(
             self.db_path, self.data_dir, self.thumbs_dir,
             on_scan_complete=self._auto_recognize_after_scan,
@@ -1104,7 +1105,9 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_photo(self, photo_id: int) -> None:
         conn = self.ctx.conn()
         try:
-            row = conn.execute("SELECT path, filename FROM photos WHERE id = ?", (photo_id,)).fetchone()
+            row = conn.execute(
+                "SELECT path, filename, thumb_name FROM photos WHERE id = ?", (photo_id,)
+            ).fetchone()
         finally:
             conn.close()
         if not row:
@@ -1114,6 +1117,12 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             self._error("原文件已丢失", 404)
             return
+        # 浏览器无法渲染 RAW 原图；返回扫描时从 RAW 内嵌 JPEG 生成的预览。
+        if is_raw(path) and row["thumb_name"]:
+            thumb = self.ctx.thumbs_dir / row["thumb_name"]
+            if thumb.is_file():
+                self._send_bytes(thumb.read_bytes(), "image/jpeg", cache="private, max-age=60")
+                return
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         try:
             size = path.stat().st_size

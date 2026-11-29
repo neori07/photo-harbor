@@ -12,11 +12,13 @@ from typing import Any
 from PIL import Image, ImageOps
 
 from .fingerprint import perceptual_hashes
+from .raw import RAW_EXTENSIONS, is_raw, open_image_source
 from .visual import analyze_image
 
+# RAW 也纳入扫描范围，但只读取相机内嵌的 JPEG 预览，不解码原始像素。
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".jpe", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif",
-}
+} | RAW_EXTENSIONS
 
 # 以 iPhone 为主的 HEIC 暂不支持（Pillow 需要额外解码器），扫描时会跳过并提示。
 UNSUPPORTED_EXTENSIONS = {".heic", ".heif", ".avif"}
@@ -216,12 +218,15 @@ def process_photo(path: Path, folder_path: Path, thumb_dir: Path) -> dict[str, A
         raise PhotoError(f"无法读取文件: {exc}") from exc
 
     try:
-        with Image.open(path) as im:
-            im.seek(0)
-            fmt = (im.format or path.suffix.lstrip(".")).upper()
-            exif = im.getexif()
+        raw = is_raw(path)
+        with open_image_source(path) as (im, exif, original_size):
+            if not raw:
+                im.seek(0)
+            fmt = (path.suffix.lstrip(".") if raw else (im.format or path.suffix.lstrip("."))).upper()
+            if exif is None:
+                exif = im.getexif()
             orientation = int(exif.get(274, 1) or 1)
-            width, height = im.size
+            width, height = original_size
             details = _exif_details(exif)
             lat, lon = _gps(exif)
 
