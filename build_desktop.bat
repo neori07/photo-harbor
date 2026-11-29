@@ -15,7 +15,7 @@ if errorlevel 1 goto :fail
 
 echo.
 echo 构建完成：%~dp0dist\光屿.exe
-echo 可把 exe 单独复制到任意文件夹使用；数据会保存在 exe 同级的 data 文件夹。
+echo 可把 exe 单独复制到任意文件夹使用；数据固定保存在本机 PhotoHarbor 数据目录，更新版本后自动沿用。
 pause
 exit /b 0
 

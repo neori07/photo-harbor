@@ -12,7 +12,9 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -42,23 +44,76 @@ DEMO_DIR = APP_DIR / "demo_photos"
 VERSION = "1.0.0"
 
 
-def default_data_dir() -> Path:
-    """数据目录：开发时跟随源码；打包成 exe 后默认放在 exe 旁，不可写则退到 LOCALAPPDATA。"""
-    if not getattr(sys, "frozen", False):
-        return APP_DIR / "data"
+def stable_data_dir() -> Path:
+    """跨版本固定的数据目录：与源码 / exe 所在位置无关，更新应用后记录自动沿用。"""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "PhotoHarbor" / "data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "PhotoHarbor" / "data"
+    return Path.home() / ".local" / "share" / "PhotoHarbor" / "data"
 
-    portable = Path(sys.executable).resolve().parent / "data"
+
+def legacy_data_dirs() -> list[Path]:
+    """旧版本可能存在数据的位置：exe 同级、源码根目录、仓库 dist 目录。"""
+    candidates = [Path(sys.executable).resolve().parent / "data"] if getattr(sys, "frozen", False) else [APP_DIR / "data", APP_DIR / "dist" / "data"]
+    result: list[Path] = []
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved not in [p.resolve() for p in result]:
+            result.append(path)
+    return result
+
+
+def _migrate_legacy_data(src: Path, dst: Path) -> bool:
+    """把旧 data 目录一次性搬到固定位置；数据库用 SQLite backup 保证 WAL 内容不丢。"""
+    if not (src / "photos.db").is_file():
+        return False
     try:
-        portable.mkdir(parents=True, exist_ok=True)
-        probe = portable / ".write_probe"
+        dst.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(str(src / "photos.db")) as source:
+            with sqlite3.connect(str(dst / "photos.db")) as target:
+                source.backup(target)
+        settings = src / "settings.json"
+        if settings.is_file():
+            shutil.copy2(settings, dst / settings.name)
+        thumbs = src / "thumbs"
+        if thumbs.is_dir():
+            shutil.copytree(thumbs, dst / "thumbs", dirs_exist_ok=True)
+        (dst / "migrated-from.txt").write_text(str(src), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def default_data_dir() -> Path:
+    """默认数据目录：固定位置 + 从旧版本 data 自动迁移一次。"""
+    stable = stable_data_dir()
+    legacy_dirs = [p for p in legacy_data_dirs() if p.resolve() != stable.resolve()]
+    try:
+        stable.mkdir(parents=True, exist_ok=True)
+        probe = stable / ".write_probe"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
-        return portable
     except OSError:
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        fallback = Path(base) / "PhotoHarbor" / "data"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+        # 固定位置不可写时，沿用旧位置，避免静默换成空库
+        for path in legacy_dirs:
+            if (path / "photos.db").is_file():
+                return path
+        return stable
+    if (stable / "photos.db").exists():
+        return stable
+    fallback = None
+    for path in legacy_dirs:
+        if not (path / "photos.db").is_file():
+            continue
+        fallback = path
+        if _migrate_legacy_data(path, stable):
+            return stable
+    return fallback or stable
 
 
 class ApiError(Exception):
@@ -1766,7 +1821,7 @@ def create_server(data_dir: Path | str | None = None, port: int = 0) -> tuple[Ph
 def main() -> None:
     parser = argparse.ArgumentParser(description="光屿 · 本地照片库")
     parser.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
-    parser.add_argument("--data-dir", default=str(default_data_dir()), help="数据目录")
+    parser.add_argument("--data-dir", default=None, help="数据目录（默认固定在本机 PhotoHarbor 目录，更新版本后自动沿用）")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 

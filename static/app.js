@@ -53,7 +53,7 @@ function cacheEls() {
     'addFolderBtn', 'addFolderMini', 'helpBtn', 'scanPill', 'scanPillText',
     'folderList', 'quickFilters', 'quickAll', 'quickUntagged', 'quickFav', 'quickNoPlace',
     'timeline', 'placesList', 'tagsList', 'manageTagsLink', 'managePlacesLink',
-    'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn',
+    'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn', 'dataPathBtn',
     'viewTitle', 'viewSubtitle', 'heroStats', 'activeFilters', 'sortSelect',
     'sizeToggle', 'gallery', 'skeletonGallery', 'emptyState', 'loadMoreWrap',
     'loadMoreBtn', 'scrollSentinel', 'footStats', 'selectionBar', 'selectionCount',
@@ -1720,6 +1720,32 @@ function openAISettingsModal() {
   });
 }
 
+function openDataPathModal() {
+  const dataDir = state.meta?.data_dir || '';
+  showModal({
+    title: '数据位置',
+    subtitle: '记录保存在本机，更新应用后自动沿用',
+    body: `
+      <label class="modal-label" for="dataPathValue">当前数据目录</label>
+      <div class="path-row">
+        <input class="modal-input" id="dataPathValue" readonly value="${escapeHtml(dataDir)}">
+        <button class="btn btn-ghost" id="copyDataPath">${icon('copy')} 复制</button>
+      </div>
+      <div class="modal-note">${icon('info')}<span>标签、地点、缩略图等记录都保存在这个目录里，<b>更新到新版本不需要重新导入照片</b>，新版本会自动读取同一份记录。备份时先关闭应用，再复制整个目录即可；原照片不会被移动或修改。</span></div>`,
+    footer: `<button class="btn btn-primary" data-modal-close>知道了</button>`,
+    onMount: (modal) => {
+      $('#copyDataPath', modal).addEventListener('click', async () => {
+        try {
+          await copyText(dataDir);
+          toast('数据目录已复制', 'success');
+        } catch (err) {
+          toast('复制失败，请手动选择路径', 'error');
+        }
+      });
+    },
+  });
+}
+
 async function startAIRecognition(ids, scopeLabel) {
   const ai = state.meta?.ai || {};
   if (!ai.online) {
@@ -2534,6 +2560,7 @@ function bindEvents() {
   els.tagManagerBtn.addEventListener('click', openTagManager);
   els.placeManagerBtn.addEventListener('click', openPlaceManager);
   els.aiSettingsBtn.addEventListener('click', openAISettingsModal);
+  els.dataPathBtn.addEventListener('click', openDataPathModal);
   els.menuBtn.addEventListener('click', openSidebar);
   els.sidebarScrim.addEventListener('click', closeSidebar);
   els.scanPill.addEventListener('click', () => openScanProgress(state.meta?.scan || {}));

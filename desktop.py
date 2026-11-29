@@ -70,15 +70,16 @@ class DesktopApi:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="光屿桌面版")
-    parser.add_argument("--data-dir", default=str(default_data_dir()), help="数据目录（默认 exe 同级 data）")
+    parser.add_argument("--data-dir", default=None, help="数据目录（默认固定在本机 PhotoHarbor 目录，更新版本后自动沿用）")
     parser.add_argument("--port", type=int, default=0, help="监听端口，0 表示自动选择空闲端口")
     parser.add_argument("--debug", action="store_true", help="显示窗口调试信息")
     args = parser.parse_args()
 
     server = None
-    url_file = Path(args.data_dir) / "desktop-url.txt"
+    url_file = None
     try:
-        server, _ctx, port = create_server(args.data_dir, args.port)
+        server, ctx, port = create_server(args.data_dir, args.port)
+        url_file = ctx.data_dir / "desktop-url.txt"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{port}/"
         try:
@@ -102,7 +103,8 @@ def main() -> None:
         webview.start(debug=args.debug, icon=str(icon) if icon.is_file() else None)
     except Exception:
         detail = traceback.format_exc()
-        log_path = Path(args.data_dir) / "desktop-error.log"
+        log_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+        log_path = log_dir / "desktop-error.log"
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_path.write_text(detail, encoding="utf-8")
@@ -113,10 +115,11 @@ def main() -> None:
         if server is not None:
             server.shutdown()
             server.server_close()
-        try:
-            url_file.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if url_file is not None:
+            try:
+                url_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
