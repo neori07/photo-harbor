@@ -49,6 +49,29 @@
 
 > 需要重新打包时，双击 `build_desktop.bat`：它会安装 `requirements-desktop.txt` 里的依赖，并重新生成 `dist/光屿.exe`。日常使用不需要这一步。
 
+### 方式一（备选）：Tauri 桌面版 + 自动更新
+
+仓库里同时提供一套 **Tauri 2** 桌面版：用 Rust + 系统 WebView2 做原生窗口，内部仍启动原来的 Python 后台服务（sidecar），因此功能、数据目录、照片索引与上面的 pywebview 版**完全一致**，不会互相冲突。额外多一个能力：**内置自动更新**——左下角「检查更新」会从 GitHub 拉取更新清单并校验签名后安装。
+
+构建（需要 Rust 工具链 + Visual Studio C++ 构建工具，见 `build_tauri.bat` 顶部说明）：
+
+```bat
+build_tauri.bat
+```
+
+产物为 NSIS 安装包：`src-tauri\target\release\bundle\nsis\`。发布更新的流程：
+
+1. 把安装包上传到 GitHub Releases，tag 用 `v<版本号>`。
+2. 生成带签名的更新清单（私钥只放在发布机，绝不提交仓库）：
+   ```bat
+   python tools/make_update.py --version 2.0.1 --notes "更新说明" --file "安装包路径.exe"
+   ```
+3. 把生成的 `updater/latest.json` 提交到仓库同名路径。客户端会用它校验下载包的 Tauri 签名（由官方 `tauri signer` 生成，与配置里的公钥配对），签名不匹配会拒绝安装。
+
+签名私钥为 `.tauri-keys/guangyu-v2.key`（由 `tauri signer generate` 生成），只保存在发布机、已 gitignore；用坏的旧密钥（PKCS8 格式）已废弃。`build_tauri.bat` 会在构建时自动引用它生成 `.sig`；也可像上面第 2 步那样对现成安装包补签。若更换密钥，务必同时更新 `src-tauri/tauri.conf.json` 里的 `pubkey`。
+
+> Tauri 版是可选实验方案；如果只想用现成 exe，继续用上面的 `dist/光屿.exe` 即可。两套版本共用同一个数据目录，可以随时切换。
+
 ### 方式二：脚本启动（不打包）
 
 1. 双击 **`启动光屿.bat`**（或 `start.bat`）。
@@ -289,12 +312,21 @@ py -3 app.py --data-dir D:\PhotoHarborData
 ```text
 photo-harbor/
 ├─ app.py                  # HTTP 服务、API、启动入口
-├─ desktop.py              # Windows 桌面版入口（本地服务 + 独立窗口）
-├─ desktop.spec            # PyInstaller 单文件打包配置
-├─ build_desktop.bat       # 一键重新打包 exe
+├─ desktop.py              # pywebview 桌面版入口（本地服务 + 独立窗口）
+├─ desktop.spec            # pywebview 版 PyInstaller 打包配置
+├─ build_desktop.bat       # 一键重新打包 pywebview 版 exe
+├─ sidecar.py / sidecar.spec   # Tauri 版后台服务（只跑 HTTP 服务）
+├─ src-tauri/              # Tauri 2 桌面版（原生窗口 + 自动更新）
+│  ├─ src/lib.rs           # 启动 sidecar、文件夹选择、更新检查/安装
+│  ├─ tauri.conf.json      # 应用与 updater 配置（含公钥）
+│  ├─ capabilities/        # 权限配置
+│  └─ binaries/            # 打包时放入 sidecar exe（已 gitignore）
+├─ build_tauri.bat         # 一键构建 Tauri 版 NSIS 安装包
+├─ updater/latest.json     # 更新清单（发布时生成并提交）
+├─ .tauri-keys/            # 签名私钥（本地保存，已 gitignore，绝不提交）
 ├─ requirements-desktop.txt# 桌面版打包依赖
 ├─ assets/                 # 应用图标
-├─ dist/光屿.exe           # 桌面版成品（双击即用）
+├─ dist/光屿.exe           # pywebview 桌面版成品（双击即用）
 ├─ engine/
 │  ├─ db.py                # SQLite 表结构与连接
 │  ├─ scanner.py           # 增量扫描、缩略图、自动标签、地点归属
@@ -324,6 +356,7 @@ photo-harbor/
 ├─ docs/                   # README 截图
 ├─ data/                   # 旧版位置：升级时会自动迁移到固定数据目录（已 gitignore）
 ├─ tools/make_demo.py      # 重新生成示例照片
+├─ tools/make_update.py    # 生成带签名的 updater/latest.json
 ├─ requirements.txt
 ├─ start.bat
 └─ 启动光屿.bat

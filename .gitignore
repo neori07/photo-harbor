@@ -6,3 +6,13 @@ build/
 qa/
 .DS_Store
 Thumbs.db
+
+# Tauri 构建产物与签名私钥（私钥绝不能提交）
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+dist_tauri/
+build_tauri/
+.tauri-keys/
+*.key
+src-tauri/binaries/*.exe

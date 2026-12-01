@@ -53,7 +53,7 @@ function cacheEls() {
     'addFolderBtn', 'addFolderMini', 'helpBtn', 'scanPill', 'scanPillText',
     'folderList', 'quickFilters', 'quickAll', 'quickUntagged', 'quickFav', 'quickNoPlace',
     'timeline', 'placesList', 'tagsList', 'manageTagsLink', 'managePlacesLink',
-    'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn', 'dataPathBtn',
+    'tagManagerBtn', 'placeManagerBtn', 'aiSettingsBtn', 'dataPathBtn', 'updateBtn',
     'viewTitle', 'viewSubtitle', 'heroStats', 'activeFilters', 'sortSelect',
     'sizeToggle', 'gallery', 'skeletonGallery', 'emptyState', 'loadMoreWrap',
     'loadMoreBtn', 'scrollSentinel', 'footStats', 'selectionBar', 'selectionCount',
@@ -1804,6 +1804,59 @@ function openDataPathModal() {
   });
 }
 
+/* Tauri 桌面环境：window.__TAURI_INTERNALS__ 由 Tauri 注入；浏览器/旧桌面版不存在 */
+const isTauri = () => !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
+const tauriInvoke = (cmd, args = {}) => {
+  const invoke = window.__TAURI_INTERNALS__?.invoke
+    || (window.__TAURI__?.core && window.__TAURI__.core.invoke);
+  if (typeof invoke !== 'function') throw new Error('当前环境不支持桌面更新');
+  return invoke(cmd, args);
+};
+
+async function openUpdateModal() {
+  showModal({
+    title: '检查更新',
+    subtitle: '光屿桌面版',
+    body: `<div id="updateBox" class="ai-status ready">${icon('info')} 正在检查新版本…</div>
+      <div class="modal-note">${icon('info')}<span>更新包由 GitHub 发布并通过签名校验。若长时间无响应，请检查网络连接后重试。</span></div>`,
+    footer: `<button class="btn btn-ghost" data-modal-close>关闭</button>
+      <button class="btn btn-primary" id="updateAction" hidden>安装更新</button>`,
+    onMount: (modal) => {
+      const box = $('#updateBox', modal);
+      const action = $('#updateAction', modal);
+      let available = false;
+      tauriInvoke('check_update').then((info) => {
+        if (info && info.available) {
+          available = true;
+          box.className = 'ai-status warn';
+          box.textContent = `发现新版本 ${info.version}（当前 ${info.current || '—'}）`;
+          action.hidden = false;
+          action.textContent = '下载并安装';
+        } else {
+          box.className = 'ai-status ready';
+          box.textContent = '✓ 当前已是最新版本';
+        }
+      }).catch((err) => {
+        box.className = 'ai-status off';
+        box.textContent = `检查失败：${err.message || err}`;
+      });
+      action.addEventListener('click', async () => {
+        if (!available) return;
+        action.disabled = true;
+        box.className = 'ai-status ready';
+        box.textContent = '正在下载更新，完成后将自动重启…';
+        try {
+          await tauriInvoke('install_update');
+        } catch (err) {
+          action.disabled = false;
+          box.className = 'ai-status off';
+          box.textContent = `安装失败：${err.message || err}`;
+        }
+      });
+    },
+  });
+}
+
 async function startAIRecognition(ids, scopeLabel) {
   const ai = state.meta?.ai || {};
   if (!ai.online) {
@@ -2619,6 +2672,10 @@ function bindEvents() {
   els.placeManagerBtn.addEventListener('click', openPlaceManager);
   els.aiSettingsBtn.addEventListener('click', openAISettingsModal);
   els.dataPathBtn.addEventListener('click', openDataPathModal);
+  if (isTauri()) {
+    els.updateBtn.hidden = false;
+    els.updateBtn.addEventListener('click', openUpdateModal);
+  }
   els.menuBtn.addEventListener('click', openSidebar);
   els.sidebarScrim.addEventListener('click', closeSidebar);
   els.scanPill.addEventListener('click', () => openScanProgress(state.meta?.scan || {}));
