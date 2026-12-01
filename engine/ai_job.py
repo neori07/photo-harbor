@@ -84,6 +84,8 @@ class AIJob:
 
     def _run(self, photo_ids: list[int]) -> None:
         settings = load_settings(self.settings_path)["ai"]
+        provider = str(settings.get("provider") or "ollama")
+        api_key = str(settings.get("api_key") or "")
         host = str(settings.get("host") or "http://127.0.0.1:11434")
         model = str(settings.get("model") or "qwen3-vl:4b-instruct")
         max_side = int(settings.get("max_side") or 768)
@@ -122,6 +124,7 @@ class AIJob:
                     result = recognize_image(
                         source, host=host, model=model, max_side=max_side,
                         max_tags=max_tags, timeout=timeout,
+                        provider=provider, api_key=api_key,
                     )
                     recognized += 1
                     category = str(result.get("category") or "").strip()

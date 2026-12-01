@@ -1,7 +1,7 @@
 """光屿 · 本地照片库
 
-一个完全离线的本地 Web 应用：扫描照片文件夹，按时间 / GPS 地点 /
-关键词组织照片，并支持手动打标签、批量标记和搜索。
+一个默认离线的本地 Web 应用：扫描照片文件夹，按时间 / GPS 地点 /
+关键词组织照片，并支持手动打标签、批量标记和搜索；可选接入在线视觉 API。
 
 运行：python app.py
 """
@@ -154,12 +154,15 @@ class AppContext:
             return {"started": 0, "note": "自动识别已关闭"}
         if self.ai_job.snapshot()["running"]:
             return {"started": 0, "note": "已有识别任务进行中，自动识别已跳过"}
+        provider = str(ai.get("provider") or "ollama")
+        api_key = str(ai.get("api_key") or "")
         host = str(ai.get("host") or "http://127.0.0.1:11434")
         model = str(ai.get("model") or "qwen3-vl:4b-instruct")
-        status = check_service(host, timeout=3.0)
+        status = check_service(host, timeout=3.0, provider=provider, api_key=api_key)
         if not status["online"]:
-            return {"started": 0, "note": "Ollama 未连接，自动识别已跳过"}
-        if not model_available(host, model, timeout=3.0):
+            label = "在线视觉服务" if provider == "openai" else "Ollama"
+            return {"started": 0, "note": f"{label}未连接，自动识别已跳过"}
+        if not model_available(host, model, timeout=3.0, provider=provider, api_key=api_key):
             return {"started": 0, "note": f"模型「{model}」未就绪，自动识别已跳过"}
         # 与手动识别保持一致的上限，避免一次导入几万张时排队过久
         ids = list(dict.fromkeys(photo_ids))[:2000]
@@ -672,13 +675,23 @@ def get_state(ctx: AppContext, conn) -> dict[str, Any]:
         })
     pictures = Path(os.path.expanduser("~")) / "Pictures"
     ai_settings = load_settings(ctx.settings_path)["ai"]
-    ai_status = check_service(str(ai_settings.get("host") or ""), timeout=1.5)
+    provider = str(ai_settings.get("provider") or "ollama")
+    api_key = str(ai_settings.get("api_key") or "")
+    ai_status = check_service(
+        str(ai_settings.get("host") or ""), timeout=1.5,
+        provider=provider, api_key=api_key,
+    )
     ai_status["model"] = str(ai_settings.get("model") or "")
     ai_status["model_ready"] = (
-        ai_status["online"] and model_available(ai_settings.get("host", ""), ai_settings.get("model", ""), timeout=1.5)
+        ai_status["online"] and model_available(
+            ai_settings.get("host", ""), ai_settings.get("model", ""), timeout=1.5,
+            provider=provider, api_key=api_key,
+        )
     ) if ai_status["online"] else False
-    # 把已保存的设置一并返回，设置弹窗才能真正显示上次保存的值
+    # 把已保存的设置一并返回；API Key 只回传是否已设置，不回传明文
     ai_status.update({
+        "provider": provider,
+        "has_api_key": bool(api_key),
         "host": str(ai_settings.get("host") or "http://127.0.0.1:11434"),
         "max_tags": ai_settings.get("max_tags", 5),
         "timeout": ai_settings.get("timeout", 180),
@@ -1314,8 +1327,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/ai/settings":
                 data = self._body()
-                allowed = {"host", "model", "timeout", "max_tags", "max_side", "provider", "auto_recognize"}
+                allowed = {"host", "model", "api_key", "timeout", "max_tags", "max_side",
+                           "provider", "auto_recognize"}
                 patch = {key: data[key] for key in allowed if key in data}
+                if "provider" in patch and patch["provider"] not in ("ollama", "openai"):
+                    raise ApiError("服务商只能是 ollama 或 openai")
                 if "auto_recognize" in patch:
                     raw = patch["auto_recognize"]
                     patch["auto_recognize"] = (
@@ -1329,7 +1345,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "max_side" in patch:
                     patch["max_side"] = max(256, min(1536, int(patch["max_side"] or 768)))
                 saved = save_settings(self.ctx.settings_path, {"ai": patch})
-                self._send_json(saved["ai"])
+                result = dict(saved["ai"])
+                result["has_api_key"] = bool(result.pop("api_key", ""))
+                self._send_json(result)
                 return
             if path == "/api/scan":
                 data = self._body()

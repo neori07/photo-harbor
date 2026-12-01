@@ -1,7 +1,9 @@
 """本地视觉模型识别：通过 Ollama HTTP API 调用 qwen3-vl。
 
 设计原则：
-- 只访问本机 127.0.0.1 的 Ollama 服务，照片不离开用户电脑；
+- provider=ollama：只访问本机 Ollama，照片不离开用户电脑（默认）；
+- provider=openai：调用 OpenAI 兼容在线视觉 API（通义千问 VL / OpenAI / Gemini /
+  Ollama 云等），照片会上传到用户自己填写的服务商，费用与隐私由用户自行决定；
 - 使用 Python 标准库 urllib，不引入 requests 等额外依赖；
 - 输出主体大类 + 类内受控标签 + 简短描述，先判主体再分类以提升精度；
   结果作为 source=ai 的独立标签来源写入，手动标签仍然优先（由 tags.attach_tag 保证）；
@@ -103,6 +105,22 @@ def _host_base(host: str) -> str:
     return (host or "http://127.0.0.1:11434").strip().rstrip("/")
 
 
+def _openai_endpoint(host: str, suffix: str) -> str:
+    """OpenAI 兼容服务的 API 地址：host 填到 /v1（或等价路径），末尾补具体端点。"""
+    base = (host or "").strip().rstrip("/") or "https://api.openai.com/v1"
+    if base.endswith("/" + suffix):
+        return base
+    return base + "/" + suffix
+
+
+def _openai_headers(api_key: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    key = str(api_key or "").strip()
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    return headers
+
+
 def _safe_int(value: Any, default: int, low: int, high: int) -> int:
     try:
         return max(low, min(high, int(value)))
@@ -110,12 +128,27 @@ def _safe_int(value: Any, default: int, low: int, high: int) -> int:
         return default
 
 
-def check_service(host: str, timeout: float = 3.0) -> dict[str, Any]:
-    """探测 Ollama 是否在线，返回 {"online", "models", "error"}。"""
+def check_service(host: str, timeout: float = 3.0, provider: str = "ollama",
+                  api_key: str = "") -> dict[str, Any]:
+    """探测视觉模型服务是否可用，返回 {"online", "models", "error"}。"""
     base = _host_base(host)
     parsed = urllib.parse.urlparse(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return {"online": False, "models": [], "error": "服务地址无效"}
+    if provider == "openai":
+        endpoint = _openai_endpoint(host, "models")
+        request = urllib.request.Request(endpoint, headers=_openai_headers(api_key), method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            models = [
+                str(item.get("id") or item.get("name") or "")
+                for item in (data.get("data") or [])
+                if isinstance(item, dict)
+            ]
+            return {"online": True, "models": models, "error": ""}
+        except Exception as exc:
+            return {"online": False, "models": [], "error": f"无法连接在线服务：{exc}"}
     try:
         with urllib.request.urlopen(base + "/api/tags", timeout=timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
@@ -125,8 +158,9 @@ def check_service(host: str, timeout: float = 3.0) -> dict[str, Any]:
         return {"online": False, "models": [], "error": f"无法连接 Ollama：{exc}"}
 
 
-def model_available(host: str, model: str, timeout: float = 3.0) -> bool:
-    status = check_service(host, timeout)
+def model_available(host: str, model: str, timeout: float = 3.0, provider: str = "ollama",
+                    api_key: str = "") -> bool:
+    status = check_service(host, timeout, provider=provider, api_key=api_key)
     if not status["online"]:
         return False
     target = (model or "").strip()
@@ -247,9 +281,9 @@ def _normalize_result(data: dict[str, Any], max_tags: int) -> dict[str, Any]:
 
 
 def recognize_image(path: Path, *, host: str, model: str, max_side: int,
-                    max_tags: int, timeout: int) -> dict[str, Any]:
+                    max_tags: int, timeout: int, provider: str = "ollama",
+                    api_key: str = "") -> dict[str, Any]:
     """识别单张照片，返回 {"category", "tags", "description"}。"""
-    base = _host_base(host)
     image_b64 = _encode_image(path, _safe_int(max_side, 1024, 256, 1536))
     prompt = PROMPT_TEMPLATE.format(
         max_tags=_safe_int(max_tags, 5, 1, 10),
@@ -257,19 +291,39 @@ def recognize_image(path: Path, *, host: str, model: str, max_side: int,
         rule_lines=_CATEGORY_RULE_LINES,
         category_lines=_CATEGORY_LINES,
     )
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt, "images": [image_b64]}],
-        "stream": False,
-        "format": "json",
-        "options": {"temperature": 0.1},
-    }
-    request = urllib.request.Request(
-        base + "/api/chat",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    online = provider == "openai"
+    if online:
+        # OpenAI 兼容格式：图片用 data URL 放在多段 content 里。
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + image_b64,
+                }},
+            ]}],
+            "temperature": 0.1,
+        }
+        request = urllib.request.Request(
+            _openai_endpoint(host, "chat/completions"),
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=_openai_headers(api_key),
+            method="POST",
+        )
+    else:
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt, "images": [image_b64]}],
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.1},
+        }
+        request = urllib.request.Request(
+            _host_base(host) + "/api/chat",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
@@ -279,11 +333,13 @@ def recognize_image(path: Path, *, host: str, model: str, max_side: int,
             detail = exc.read().decode("utf-8", "replace")[:300]
         except Exception:
             pass
-        raise VisionError(f"Ollama 返回 HTTP {exc.code}：{detail}") from exc
+        label = "在线服务" if online else "Ollama"
+        raise VisionError(f"{label} 返回 HTTP {exc.code}：{detail}") from exc
     except Exception as exc:
-        raise VisionError(f"调用 Ollama 失败：{exc}") from exc
+        label = "在线服务" if online else "Ollama"
+        raise VisionError(f"调用{label}失败：{exc}") from exc
     try:
-        content = body["message"]["content"]
-    except (KeyError, TypeError):
-        raise VisionError("Ollama 响应缺少 message.content")
+        content = body["choices"][0]["message"]["content"] if online else body["message"]["content"]
+    except (KeyError, TypeError, IndexError):
+        raise VisionError("视觉服务响应缺少内容字段")
     return _normalize_result(_extract_json(content), _safe_int(max_tags, 5, 1, 10))

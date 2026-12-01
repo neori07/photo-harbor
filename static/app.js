@@ -1654,24 +1654,47 @@ async function removeFolder(folder) {
 
 function openAISettingsModal() {
   const ai = state.meta?.ai || {};
+  const provider = ai.provider || 'ollama';
+  const presets = {
+    custom: null,
+    ollama: { provider: 'ollama', host: 'http://127.0.0.1:11434', model: 'qwen3-vl:4b-instruct' },
+    dashscope: { provider: 'openai', host: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max-latest' },
+    openai: { provider: 'openai', host: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    gemini: { provider: 'openai', host: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.0-flash' },
+    ollamacloud: { provider: 'openai', host: 'https://ollama.com/v1', model: 'qwen3-vl:4b' },
+  };
   showModal({
     title: 'AI 识别设置',
-    subtitle: '本地视觉模型 · 照片只在本机处理，不会上传',
+    subtitle: '本地或在线视觉模型 · 按服务商决定是否上传照片',
     body: `
-      <p class="modal-note-text">光屿通过本机 <b>Ollama</b> 调用视觉模型识别画面内容。请先安装 Ollama 并下载模型（例如 <code>ollama pull qwen3-vl:4b-instruct</code>）。照片只在本机处理。</p>
+      <p class="modal-note-text">选择<b>本地 Ollama</b>时照片只在本机处理；选择<b>在线服务</b>时，没有本地模型的朋友也能用 AI 识别，但照片会上传到所选服务商，可能产生费用。</p>
+      <label class="modal-label" for="aiProvider">服务商</label>
+      <select class="place-select" id="aiProvider">
+        <option value="ollama" ${provider === 'ollama' ? 'selected' : ''}>本地 Ollama（照片不上传）</option>
+        <option value="openai" ${provider === 'openai' ? 'selected' : ''}>在线 · OpenAI 兼容 API（照片会上传）</option>
+      </select>
+      <label class="modal-label" for="aiPreset">常用服务（选择后自动填入地址与模型）</label>
+      <select class="place-select" id="aiPreset">
+        <option value="custom">自定义</option>
+        <option value="ollama">本地 Ollama · qwen3-vl:4b-instruct</option>
+        <option value="dashscope">阿里云百炼 · 通义千问 VL</option>
+        <option value="openai">OpenAI · GPT-4o mini</option>
+        <option value="gemini">Google Gemini（OpenAI 兼容）</option>
+        <option value="ollamacloud">Ollama 云</option>
+      </select>
+      <div class="modal-note" id="aiOnlineWarning" ${provider === 'openai' ? '' : 'hidden'}>${icon('shield')}<span><b>隐私与费用：</b>在线模式下照片会上传到下方填写的服务商，请自行确认其隐私政策与计费方式。API Key 只保存在本机数据目录，<b>不要把 settings.json 分享给他人</b>。</span></div>
       <div class="modal-note">${icon('info')}<span>扫描导入后会<b>自动识别新照片</b>；识别成功会用 AI 标签<b>替换</b>文件名/画面启发式标签（例如把猫误判成「人像」），手动标签与文件夹标签始终保留。已有照片可全选后手动识别一次。</span></div>
       <label class="modal-toggle"><input type="checkbox" id="aiAutoRecognize" ${ai.auto_recognize !== false ? 'checked' : ''}><span>扫描导入后自动识别新照片</span></label>
       <label class="modal-label">服务状态</label>
-      <div class="ai-status ${ai.online ? (ai.model_ready ? 'ready' : 'warn') : 'off'}" id="aiStatusBox">
-        ${ai.online
-          ? (ai.model_ready ? `${icon('check')} 已连接 Ollama，模型「${escapeHtml(ai.model)}」就绪`
-            : `${icon('info')} 已连接 Ollama，但模型「${escapeHtml(ai.model)}」尚未下载`)
-          : `${icon('info')} 未连接 Ollama${ai.error ? `：${escapeHtml(ai.error)}` : ''}`}
+      <div class="ai-status off" id="aiStatusBox"></div>
+      <label class="modal-label" for="aiHost" id="aiHostLabel">${provider === 'openai' ? 'API 基础地址（含 /v1 或等价路径）' : 'Ollama 地址'}</label>
+      <input class="modal-input" id="aiHost" value="${escapeHtml(ai.host || (provider === 'openai' ? '' : 'http://127.0.0.1:11434'))}" placeholder="${provider === 'openai' ? 'https://api.openai.com/v1' : 'http://127.0.0.1:11434'}">
+      <div id="aiApiKeyRow" ${provider === 'openai' ? '' : 'hidden'}>
+        <label class="modal-label" for="aiApiKey">API Key${ai.has_api_key ? '（已保存，留空表示不修改）' : ''}</label>
+        <input class="modal-input" id="aiApiKey" type="password" autocomplete="off" placeholder="${ai.has_api_key ? '已保存，留空表示不修改' : '输入服务商 API Key'}">
       </div>
-      <label class="modal-label">Ollama 地址</label>
-      <input class="modal-input" id="aiHost" value="${escapeHtml(ai.host || 'http://127.0.0.1:11434')}" placeholder="http://127.0.0.1:11434">
-      <label class="modal-label">模型名称</label>
-      <input class="modal-input" id="aiModel" value="${escapeHtml(ai.model || 'qwen3-vl:4b-instruct')}" placeholder="qwen3-vl:4b-instruct">
+      <label class="modal-label" for="aiModel">模型名称（以服务商最新文档为准）</label>
+      <input class="modal-input" id="aiModel" value="${escapeHtml(ai.model || '')}" placeholder="qwen3-vl:4b-instruct">
       <label class="modal-label">每张最多标签数（1–10）</label>
       <input class="modal-input" id="aiMaxTags" type="number" min="1" max="10" value="${Number(ai.max_tags) || 5}">
       <label class="modal-label">单张超时秒数（10–600）</label>
@@ -1686,25 +1709,60 @@ function openAISettingsModal() {
     onMount: (modal) => {
       const error = $('#aiSettingsError', modal);
       const fail = (err) => { error.hidden = false; error.textContent = err.message || String(err); };
-      const collect = () => ({
-        host: $('#aiHost', modal).value.trim() || 'http://127.0.0.1:11434',
-        model: $('#aiModel', modal).value.trim() || 'qwen3-vl:4b-instruct',
-        max_tags: Number($('#aiMaxTags', modal).value) || 5,
-        timeout: Number($('#aiTimeout', modal).value) || 180,
-        max_side: Number($('#aiMaxSide', modal).value) || 1024,
-        auto_recognize: $('#aiAutoRecognize', modal).checked,
+      const renderStatus = (fresh, selected) => {
+        const box = $('#aiStatusBox', modal);
+        const matches = (fresh.provider || 'ollama') === selected;
+        const onlineNow = matches && !!fresh.online;
+        const readyNow = onlineNow && !!fresh.model_ready;
+        const label = selected === 'openai' ? '在线服务' : 'Ollama';
+        box.className = `ai-status ${onlineNow ? (readyNow ? 'ready' : 'warn') : 'off'}`;
+        box.textContent = onlineNow
+          ? (readyNow ? `✓ 已连接${label}，模型「${fresh.model}」就绪` : `! 已连接${label}，但模型「${fresh.model}」不可用`)
+          : (matches ? `! 未连接${label}${fresh.error ? `：${fresh.error}` : ''}` : '! 切换服务商后请点「测试连接」');
+      };
+      const refresh = () => {
+        const selected = $('#aiProvider', modal).value;
+        const online = selected === 'openai';
+        $('#aiApiKeyRow', modal).hidden = !online;
+        $('#aiOnlineWarning', modal).hidden = !online;
+        $('#aiHostLabel', modal).textContent = online ? 'API 基础地址（含 /v1 或等价路径）' : 'Ollama 地址';
+        $('#aiHost', modal).placeholder = online ? 'https://api.openai.com/v1' : 'http://127.0.0.1:11434';
+        renderStatus(state.meta?.ai || {}, selected);
+      };
+      const collect = () => {
+        const selected = $('#aiProvider', modal).value;
+        const body = {
+          provider: selected,
+          host: $('#aiHost', modal).value.trim() || (selected === 'openai' ? '' : 'http://127.0.0.1:11434'),
+          model: $('#aiModel', modal).value.trim(),
+          max_tags: Number($('#aiMaxTags', modal).value) || 5,
+          timeout: Number($('#aiTimeout', modal).value) || 180,
+          max_side: Number($('#aiMaxSide', modal).value) || 1024,
+          auto_recognize: $('#aiAutoRecognize', modal).checked,
+        };
+        if (selected === 'openai') {
+          if (!body.host) throw new Error('请填写在线服务的 API 基础地址');
+          const key = $('#aiApiKey', modal).value.trim();
+          if (key || !ai.has_api_key) body.api_key = key;
+        }
+        return body;
+      };
+      renderStatus(ai, provider);
+      $('#aiProvider', modal).addEventListener('change', refresh);
+      $('#aiPreset', modal).addEventListener('change', (event) => {
+        const preset = presets[event.target.value];
+        if (!preset) return;
+        $('#aiProvider', modal).value = preset.provider;
+        $('#aiHost', modal).value = preset.host;
+        $('#aiModel', modal).value = preset.model;
+        refresh();
       });
       $('#aiTestBtn', modal).addEventListener('click', async () => {
         error.hidden = true;
-        const box = $('#aiStatusBox', modal);
         try {
-          const saved = await api('/api/ai/settings', { method: 'POST', body: collect() });
+          await api('/api/ai/settings', { method: 'POST', body: collect() });
           await loadState();
-          const fresh = state.meta?.ai || {};
-          box.className = `ai-status ${fresh.online ? (fresh.model_ready ? 'ready' : 'warn') : 'off'}`;
-          box.textContent = fresh.online
-            ? (fresh.model_ready ? `✓ 已连接，模型「${fresh.model}」就绪` : `! 已连接，但模型「${fresh.model}」未下载`)
-            : `! 未连接${fresh.error ? `：${fresh.error}` : ''}`;
+          renderStatus(state.meta?.ai || {}, $('#aiProvider', modal).value);
         } catch (err) { fail(err); }
       });
       $('#aiSaveBtn', modal).addEventListener('click', async () => {
@@ -1749,12 +1807,12 @@ function openDataPathModal() {
 async function startAIRecognition(ids, scopeLabel) {
   const ai = state.meta?.ai || {};
   if (!ai.online) {
-    toast('未连接 Ollama，请先在「AI 识别设置」里确认服务', 'error');
+    toast('视觉模型未连接，请先在「AI 识别设置」里确认服务', 'error');
     openAISettingsModal();
     return;
   }
   if (!ai.model_ready) {
-    if (!await confirmDialog('模型未就绪', `模型「${ai.model || ''}」似乎还没下载。请先运行 ollama pull ${ai.model || 'qwen3-vl:4b-instruct'}。仍要继续尝试吗？`, '继续')) return;
+    if (!await confirmDialog('模型未就绪', `模型「${ai.model || ''}」不可用。请在「AI 识别设置」里检查服务地址、API Key 和模型名。仍要继续尝试吗？`, '继续')) return;
   }
   try {
     const job = await api('/api/ai/recognize', { method: 'POST', body: { ids } });

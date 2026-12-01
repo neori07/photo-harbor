@@ -7,8 +7,11 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "ai": {
+        # ollama = 本机 Ollama，照片不出本机；openai = OpenAI 兼容在线视觉 API，
+        # 照片会上传到填写的服务商（如通义千问 VL / OpenAI / Gemini / Ollama 云）。
         "provider": "ollama",
         "host": "http://127.0.0.1:11434",
+        "api_key": "",
         "model": "qwen3-vl:4b-instruct",
         "timeout": 180,
         "max_tags": 5,
