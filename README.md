@@ -26,6 +26,16 @@
 - **图库体验**：缩略图网格、大图灯箱、详情抽屉、评分、备注、上一张 / 下一张、键盘快捷键。
 - **默认零上传**：只监听 `127.0.0.1`；本地 Ollama 模式下不访问外网。在线视觉 API 是可选功能，需用户主动填写地址和 API Key，启用后照片会上传到该服务商。
 
+## 免安装网页版（分享给朋友）
+
+仓库内的 `web/` 是一个**纯静态、免安装**的版本，可分享链接给朋友直接在浏览器里使用：朋友打开网页、选择本机照片、填入自己的 AI Key，即可用 AI 识别并按分类 / 关键词 / 时间 / 地点查找。无需安装软件，也不需要本地部署模型。
+
+- 在线体验地址：<https://guangyu-photo-ai.app.workbuddy.host/?sharecode=AXLXZRNXP7>
+- 数据与缩略图保存在**各自浏览器的 IndexedDB**，不上传、不跨设备；API Key 只存在本机 `localStorage`。清除浏览器数据或换设备/换浏览器都会丢失索引，需要重新选照片。
+- **AI 服务推荐 OpenRouter**：它在设置里是默认预设，支持网页直连（多数其它服务商如 OpenAI / 阿里云 / Gemini 会因 CORS 拦截浏览器请求）。到 <https://openrouter.ai/keys> 免费申请 Key，用有视觉能力的模型（含免费模型）即可。费用与隐私由所选服务商决定，识别时缩略图会发送过去。
+- 网页版支持 JPG / PNG / WEBP / GIF / TIFF / BMP；**相机 RAW 请用桌面版**（浏览器无法解码 RAW）。
+- 本地起服务：`cd web && python -m http.server 8000`，浏览器打开 <http://127.0.0.1:8000/>。
+
 ## 快速开始（Windows）
 
 ### 方式一：桌面应用（推荐）
@@ -304,6 +314,12 @@ photo-harbor/
 │  ├─ index.html
 │  ├─ styles.css
 │  └─ app.js
+├─ web/                    # 免安装纯网页版（静态托管即可分享）
+│  ├─ index.html
+│  ├─ core.js              # 设置 / EXIF / 缩略图 / 在线识别 / IndexedDB
+│  ├─ app.js               # 界面与交互
+│  ├─ styles.css / web.css
+│  └─ favicon.svg
 ├─ demo_photos/            # 示例照片
 ├─ docs/                   # README 截图
 ├─ data/                   # 旧版位置：升级时会自动迁移到固定数据目录（已 gitignore）
