@@ -4,6 +4,8 @@
   python tools/make_update.py --version 2.0.1 --notes "修复若干问题" \
       --file "src-tauri/target/release/bundle/nsis/光屿_2.0.1_x64-setup.exe"
 
+发布到 Releases 的安装包用 ASCII 文件名 PhotoHarbor_<版本>_x64-setup.exe（中文名在部分上传工具里会丢字符）。
+
 签名由 Tauri 官方 CLI `tauri signer sign` 生成（rsign 格式，base64 字符串），
 与 src-tauri/tauri.conf.json 里的 pubkey 配对。签名私钥只在本机使用，
 通过环境变量 TAURI_SIGNING_PRIVATE_KEY_PATH 传给 CLI，绝不写进仓库。
@@ -99,8 +101,8 @@ def main() -> int:
 
     url = args.url
     if not url:
-        # Tauri NSIS 默认安装包命名：光屿_<version>_x64-setup.exe
-        name = f"光屿_{args.version}_x64-setup.exe"
+        # 发布到 GitHub Releases 时用 ASCII 文件名（中文名在部分工具链上传会丢字符）
+        name = f"PhotoHarbor_{args.version}_x64-setup.exe"
         url = (
             "https://github.com/neori07/photo-harbor/releases/download/"
             f"v{args.version}/{name}"

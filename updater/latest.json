@@ -1,11 +1,11 @@
 {
   "version": "2.0.0",
   "notes": "首个 Tauri 桌面版：原生窗口 + 自动更新",
-  "pub_date": "2026-12-01T15:37:55Z",
+  "pub_date": "2026-12-01T15:51:13Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/neori07/photo-harbor/releases/download/v2.0.0/光屿_2.0.0_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUR3I2TUFrd2Ztc2NRcEhwaFNlcG1ndlFobVhQcXdWYzZMWW1nSzdxZzRjQW1jYTYvekJ0WXNDUE44WjV6TGZZYXNCZ0FBQVZxcGR5REc3RFZZTzhucmV6TWxsWEZJRkFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTM5NDc1CWZpbGU65YWJ5bG/XzIuMC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMApRdGFhZlJXRi9zc2ZrRHlqRGZJaUs2TTNzNHI0RXpSVWFEODc5SE1PRTRzUDh3T21VMitGTVBBS2RiWjVFcjREQ2pINVJRTlBoa3cxWncyV3dmM0pDUT09Cg=="
+      "url": "https://github.com/neori07/photo-harbor/releases/download/v2.0.0/PhotoHarbor_2.0.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUR3I2TUFrd2Ztc1RIa3BYMWRKK1piczBMRUtEMEFrR21TRXpIcElhUjcwVHFFZ3ljbVhXQytsRVZZTkZuMjloUHk1OVJLdTdwSmlJSzBXY2RKZVJ0KzV5RlB0YlBRMEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTQwMjczCWZpbGU65YWJ5bG/XzIuMC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuMAprM3lSN3BvQjBVM05nY2tBbFpyN1hra3RwQVNqOXljeHprSDc0ZHV3ZXllbUVQWmxOaVNGeXdxNmJRYjByNHkwRFBRK3NXajNrb0dZQjhxL2cwbS9CQT09Cg=="
     }
   }
 }
